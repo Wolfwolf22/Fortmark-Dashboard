@@ -11,6 +11,7 @@ import { ALL_STAGES, isTerminalStage } from "./stages.ts";
 import { getTransaction, visibleTo, transactionActorGuard, transactionRevisionGuard, transactionWriteLocks, nextTransactionRevision, transactionWriteReplay, isTransactionGuardConflict, type TransactionContext, type ServiceResult } from "./service.ts";
 import { updateTransactionWorkspaceSchema, transactionDeadlineMutationSchema, type TransactionDetails, type TransactionWorkspace, type TransactionHistoryView } from "./workspace-domain.ts";
 import { transactionChecklistMutationSchema, checklistProgress, checklistAutomaticStage, type TransactionChecklistItem } from "./checklist-domain.ts";
+import { readClosingReview } from "./closing-review-service.ts";
 import { readTransactionWorkflow } from "./workflow-service.ts";
 import { transactionFilesEnabled } from "./transaction-file-storage.ts";
 import { readTransactionVendorSelections } from "./vendor-service.ts";
@@ -32,12 +33,12 @@ function details(row: TransactionRow): TransactionDetails { return { transaction
   contractExecutionDate: row.contractExecutionDate, closingDate: row.closingDate, notes: row.notes ?? "" }; }
 const SAFE_FIELDS = ["transactionType", "addressLine1", "addressLine2", "city", "state", "postalCode", "county", "listingKey", "mlsNumber", "listingDataset", "listingLinkedAt", "tourId", "contractPriceCents", "listPriceCents", "commissionRateBps", "commissionFlatCents", "agentSplitBps", "transactionFeeCents", "referralFeeBps", "contractExecutionDate", "closingDate", "notes", "kind", "label", "dueDate", "note", "completedAt", "removedAt", "attachments", "attachmentRequired", "vendorId", "vendorStatus", "vendorDetails", "vendorAttachments", ...Object.keys(DEFAULT_VENDOR_DETAIL_FIELDS)];
 const SAFE_ACTIONS = ["create", "edit", "stage", "add_deadline", "edit_deadline", "complete_deadline", "reopen_deadline", "remove_deadline", "complete_checklist", "reopen_checklist", "upload_attachment", "remove_attachment", "set_attachment_requirement", "set_vendor", "edit_vendor_details", "upload_vendor_attachment", "remove_vendor_attachment", "link_property", "unlink_property", "link_tour", "unlink_tour"];
-SAFE_FIELDS.push("listingPlan","privateNotes","parties","openHouses","reopenRequest","helpText","deletedAt","deletedReason","closedDate","stage","terminalReason");
-SAFE_ACTIONS.push("archive","restore","listing_plan","add_open_house","edit_open_house","remove_open_house","add_party","add_note","edit_note","remove_note","checklist_help","request_reopen","decide_reopen","checklist_stage");
+SAFE_FIELDS.push("listingPlan","privateNotes","parties","openHouses","reopenRequest","helpText","deletedAt","deletedReason","closedDate","stage","terminalReason","closingReview");
+SAFE_ACTIONS.push("archive","restore","listing_plan","add_open_house","edit_open_house","remove_open_house","add_party","add_note","edit_note","remove_note","checklist_help","request_reopen","decide_reopen","checklist_stage","submit_closing_review","return_closing_review","approve_closing_review");
 export async function getTransactionWorkspace(ctx: TransactionContext, id: string, options: { historyPage?: number; includeDeleted?: boolean } = {}, now = new Date()): Promise<ServiceResult<TransactionWorkspace>> {
   const loaded = await load(ctx, id,false,options.includeDeleted); if (!loaded.ok) return loaded; const row = loaded.value;
   const historyPage = options.historyPage ?? 1; if (!Number.isInteger(historyPage) || historyPage < 1 || historyPage > 1000000) return { ok: false, reason: "invalid_transaction" };
-  const [transaction, deadlines, checklistRows, attachmentRows, parties, vendors, [count], workflow] = await Promise.all([getTransaction(ctx, id, now,{includeDeleted:options.includeDeleted}),
+  const [transaction, deadlines, checklistRows, attachmentRows, parties, vendors, [count], workflow, closingReview] = await Promise.all([getTransaction(ctx, id, now,{includeDeleted:options.includeDeleted}),
     ctx.db.select().from(transactionDeadlines).where(and(eq(transactionDeadlines.transactionId, id), isNull(transactionDeadlines.removedAt))).orderBy(transactionDeadlines.sortOrder, transactionDeadlines.dueDate, transactionDeadlines.id),
     ctx.db.select().from(transactionChecklistItems).where(eq(transactionChecklistItems.transactionId, id)).orderBy(transactionChecklistItems.sortOrder, transactionChecklistItems.id),
     ctx.db.select({ id: transactionChecklistAttachments.id, itemId: transactionChecklistAttachments.checklistItemId, filename: transactionChecklistAttachments.filename, contentType: transactionChecklistAttachments.contentType, sizeBytes: transactionChecklistAttachments.sizeBytes, createdAt: transactionChecklistAttachments.createdAt, updatedAt: transactionChecklistAttachments.updatedAt }).from(transactionChecklistAttachments).where(and(eq(transactionChecklistAttachments.transactionId, id), isNull(transactionChecklistAttachments.removedAt))).orderBy(transactionChecklistAttachments.createdAt, transactionChecklistAttachments.id),
@@ -45,6 +46,7 @@ export async function getTransactionWorkspace(ctx: TransactionContext, id: strin
     readTransactionVendorSelections(ctx, id),
     ctx.db.select({ n: sql<number>`count(*)::int` }).from(transactionEvents).where(eq(transactionEvents.transactionId, id)),
     readTransactionWorkflow(ctx,row),
+    readClosingReview(ctx,row),
   ]);
   if (!transaction) return { ok: false, reason: "not_found" };
   const total = count?.n ?? 0, page = Math.min(historyPage, Math.max(1, Math.ceil(total / 20)));
@@ -59,7 +61,7 @@ export async function getTransactionWorkspace(ctx: TransactionContext, id: strin
   const current = await load(ctx, id,false,options.includeDeleted); if (!current.ok) return current; if (!revisionMatches(current.value.updatedAt, row.updatedAt.toISOString())) return { ok: false, reason: "conflict" };
   return { ok: true, value: { transaction, details: details(row), deadlines: deadlines.map(d => ({ id: d.id, kind: d.kind, label: d.label, dueDate: d.dueDate, note: d.note ?? "", completedAt: d.completedAt?.toISOString() ?? null, updatedAt: d.updatedAt.toISOString(), state: transactionDeadlineState(d.dueDate, d.completedAt, now) })),
     parties: parties.map(p => ({ id: p.id, role: p.role, displayName: p.displayName, company: p.company, email: p.email, phone: p.phoneE164, isPrimary: p.isPrimary, contactId: p.contactId && canOpen.has(p.contactId) ? p.contactId : null, canOpenContact: Boolean(p.contactId && canOpen.has(p.contactId)) })),
-    checklist: { templateVersion: row.checklistTemplateVersion, items: checklistItems, progress: checklistProgress(checklistItems) }, attachmentUploadsEnabled: row.side !== "gc" && !row.deletedAt && transactionFilesEnabled(), canManageTransactionSetup: row.side !== "gc" && !row.deletedAt && ctx.actor.role === "admin", vendors, history: { items: history, total, page, pageSize: 20 }, canEdit: row.side !== "gc" && !row.deletedAt && canWrite(ctx.actor, row) && !isTerminalStage(row.stage), updatedAt: row.updatedAt.toISOString(),workflow } };
+    checklist: { templateVersion: row.checklistTemplateVersion, items: checklistItems, progress: checklistProgress(checklistItems) }, attachmentUploadsEnabled: row.side !== "gc" && !row.deletedAt && transactionFilesEnabled(), canManageTransactionSetup: row.side !== "gc" && !row.deletedAt && ctx.actor.role === "admin", vendors, history: { items: history, total, page, pageSize: 20 }, canEdit: row.side !== "gc" && !row.deletedAt && canWrite(ctx.actor, row) && !isTerminalStage(row.stage), updatedAt: row.updatedAt.toISOString(),workflow,closingReview } };
 }
 function deadlineGuard(rows: TransactionDeadlineRow[], id: string) {
   return sql`(select count(*) from ${transactionDeadlines} where ${transactionDeadlines.transactionId}=${id}::uuid and ${transactionDeadlines.removedAt} is null)=${rows.length}

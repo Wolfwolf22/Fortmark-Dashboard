@@ -33,16 +33,22 @@ export function TransactionChecklistCard({ workspace, canEdit, onReview, onFiles
 }) {
   const { checklist, transaction } = workspace;
   const progress = checklist.progress;
+  const listingVersion = /^listing-(?:pilot-)?v(\d+)$/.exec(checklist.templateVersion)?.[1];
   return (
     <Card id="transaction-checklist" tabIndex={-1} className="min-w-0 scroll-mt-44 p-4 sm:scroll-mt-24 sm:p-5">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5"><IconWell icon={ClipboardCheck} /><h3 className="text-base font-semibold tracking-tight">Stage checklist</h3></div>
-          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Brokerage starter checklist. Record the work completed for this file; dates remain in Deadlines.</p>
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{listingVersion ? `Listing checklist · Version ${listingVersion}` : "Brokerage starter checklist."}</p>
         </div>
         <p className="shrink-0 text-xs font-semibold tabular">{progress.completed} of {progress.required} required complete</p>
       </div>
       {progress.required > 0 && <div role="progressbar" aria-label="Required checklist completion" aria-valuemin={0} aria-valuemax={progress.required} aria-valuenow={progress.completed} className="mb-4 h-1.5 overflow-hidden rounded-full bg-track"><span aria-hidden="true" className="block h-full rounded-full bg-primary" style={{ width: `${Math.min(100, Math.max(0, progress.completed / progress.required * 100))}%` }} /></div>}
+      {canEdit && workspace.closingReview?.canSubmit && progress.completed === progress.required && (
+        <Button asChild type="button" variant="outline" size="sm" className="mb-3">
+          <a href="#closing-review" onClick={() => document.getElementById("closing-review")?.focus({ preventScroll: true })}>Go to broker review</a>
+        </Button>
+      )}
       {!checklist.items.length ? <p className="text-sm leading-relaxed text-muted-foreground">The checklist is not ready for this file. Refresh the file before moving to a later stage.</p> : <div className="divide-y divide-border">{ACTIVE_STAGES.map(stage => {
         const items = checklist.items.filter(item => item.stage === stage).sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
         const required = items.filter(item => item.required), complete = required.filter(item => checklistItemSatisfied(item)).length, current = transaction.stage === stage;

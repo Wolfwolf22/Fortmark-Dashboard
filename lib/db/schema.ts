@@ -476,6 +476,7 @@ export const transactions = pgTable(
 
     /** The operational template selected when this file was initialized. */
     checklistTemplateVersion: text("checklist_template_version").notNull().default("brokerage-starter-v1"),
+    closingReviewRequired: boolean("closing_review_required").notNull().default(false),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -586,7 +587,7 @@ export const transactionWriteRequests = pgTable("transaction_write_requests", {
   primaryKey({ name: "transaction_write_requests_pkey", columns: [t.actorUserId, t.requestId] }),
   index("transaction_write_requests_transaction_idx").on(t.transactionId),
   check("transaction_write_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
-  check("transaction_write_requests_action_check", sql`${t.action} in ('create','edit','stage','add_deadline','edit_deadline','complete_deadline','reopen_deadline','remove_deadline','complete_checklist','reopen_checklist','upload_attachment','remove_attachment','set_attachment_requirement','set_vendor','edit_vendor_details','upload_vendor_attachment','remove_vendor_attachment','link_property','unlink_property','link_tour','unlink_tour','workflow')`),
+  check("transaction_write_requests_action_check", sql`${t.action} in ('create','edit','stage','add_deadline','edit_deadline','complete_deadline','reopen_deadline','remove_deadline','complete_checklist','reopen_checklist','upload_attachment','remove_attachment','set_attachment_requirement','set_vendor','edit_vendor_details','upload_vendor_attachment','remove_vendor_attachment','link_property','unlink_property','link_tour','unlink_tour','workflow','closing_review')`),
 ]);
 export type TransactionWriteRequestRow = typeof transactionWriteRequests.$inferSelect;
 
@@ -611,6 +612,24 @@ export const transactionChecklistItems = pgTable("transaction_checklist_items", 
   check("transaction_checklist_items_completion_check", sql`${t.completedAt} is not null or ${t.completedByUserId} is null`),
 ]);
 export type TransactionChecklistItemRow = typeof transactionChecklistItems.$inferSelect;
+
+/** Published listing templates are immutable and form a brokerage-scoped version history. */
+export const transactionListingChecklistTemplates = pgTable("transaction_listing_checklist_templates", {
+  brokerageKey: text("brokerage_key").notNull(),
+  version: integer("version").notNull(),
+  items: jsonb("items").$type<import("../transactions/listing-checklist-template.ts").ListingChecklistTemplateItem[]>().notNull(),
+  requiresBrokerReview: boolean("requires_broker_review").notNull(),
+  publishedByUserId: uuid("published_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ columns: [t.brokerageKey, t.version] }),
+  unique("listing_checklist_template_request").on(t.publishedByUserId, t.requestId),
+  check("listing_checklist_template_version_check", sql`${t.version} > 0`),
+  check("listing_checklist_template_items_check", sql`case when jsonb_typeof(${t.items}) = 'array' then jsonb_array_length(${t.items}) between 6 and 24 else false end`),
+  check("listing_checklist_template_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
 
 /** Append-retained work records. Removal hides a row; it never removes its audit history. */
 export const transactionPrivateNotes = pgTable("transaction_private_notes", {
@@ -1519,3 +1538,32 @@ export type CalendarItemAnnotationRow=typeof calendarItemAnnotations.$inferSelec
 export const calendarWriteRequests=pgTable("calendar_write_requests",{
   actorUserId:uuid("actor_user_id").notNull().references(()=>dashboardUsers.id,{onDelete:"restrict"}),requestId:uuid("request_id").notNull(),brokerageKey:text("brokerage_key").notNull(),action:text("action").notNull(),payloadHash:text("payload_hash").notNull(),result:jsonb("result").$type<{itemId?:string;labelId?:string;annotationItemId?:string;updatedAt:string}>().notNull(),createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),
 },t=>[primaryKey({columns:[t.actorUserId,t.requestId]}),check("calendar_requests_action_check",sql`${t.action} in ('create_item','update_item','cancel_item','create_label','update_label','archive_label','annotate')`),check("calendar_requests_hash_check",sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`)]);
+
+/** Each submission and its decision stay with the listing file's history. */
+export const transactionClosingReviews = pgTable("transaction_closing_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  submittedByUserId: uuid("submitted_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  submissionNote: text("submission_note").notNull().default(""),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  fileRevision: timestamp("file_revision", { withTimezone: true }).notNull(),
+  actualClosingDate: date("actual_closing_date"),
+  acknowledgementVersion: text("acknowledgement_version"),
+  acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+  status: text("status").$type<import("../transactions/closing-review-domain.ts").ClosingReviewRoundStatus>().notNull().default("pending"),
+  decidedByUserId: uuid("decided_by_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  decisionReason: text("decision_reason"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("transaction_closing_reviews_revision_idx").on(t.transactionId, t.fileRevision.desc()),
+  index("transaction_closing_reviews_pending_idx").on(t.submittedAt, t.id).where(sql`${t.status}='pending'`),
+  check("transaction_closing_reviews_actual_date_check", sql`${t.actualClosingDate} is null or (${t.actualClosingDate} >= date '0001-01-01' and ${t.actualClosingDate} <= (${t.submittedAt} at time zone 'America/New_York')::date)`),
+  check("transaction_closing_reviews_values_check", sql`char_length(${t.submissionNote})<=2000
+    and ((${t.acknowledgementVersion} is null and ${t.acknowledgedAt} is null)
+      or (${t.acknowledgementVersion} is not null and char_length(btrim(${t.acknowledgementVersion})) between 1 and 120
+        and ${t.acknowledgedAt} is not null and ${t.acknowledgedAt}=${t.submittedAt}))
+    and (${t.decisionReason} is null or char_length(${t.decisionReason})<=2000) and (
+      (${t.status}='pending' and ${t.decidedByUserId} is null and ${t.decidedAt} is null and ${t.decisionReason} is null)
+      or (${t.status} in ('returned','approved') and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null
+        and (${t.status}='approved' or (${t.decisionReason} is not null and char_length(btrim(${t.decisionReason})) between 1 and 2000))))`),
+]);

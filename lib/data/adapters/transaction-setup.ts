@@ -3,6 +3,7 @@ import { apiPath } from "@/lib/routes";
 import { bumpDataVersion } from "../store";
 import { getTransactionSource, TransactionsError } from "./transactions";
 import type { ChecklistAttachmentDefaults, ChecklistAttachmentDefaultInput } from "../../transactions/attachment-domain";
+import type { ListingChecklistTemplate, PublishListingChecklistInput } from "../../transactions/listing-checklist-template";
 import type { BrokerageVendorDirectory, BrokerageVendorView, CreateBrokerageVendorInput, UpdateBrokerageVendorInput, VendorRole } from "../../transactions/vendor-domain";
 async function requireSource() { if (await getTransactionSource() !== "db") throw new TransactionsError("sample_read_only", 403); }
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -14,6 +15,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 export async function getChecklistAttachmentDefaults(): Promise<ChecklistAttachmentDefaults> { return request("/api/transactions/setup/checklist"); }
+export async function getListingChecklistTemplate(): Promise<ListingChecklistTemplate> {
+  return request("/api/transactions/setup/listing-checklist");
+}
+export async function publishListingChecklistTemplate(input: PublishListingChecklistInput): Promise<ListingChecklistTemplate> {
+  try {
+    return await request("/api/transactions/setup/listing-checklist", { method: "POST", body: JSON.stringify(input) });
+  } finally {
+    bumpDataVersion();
+  }
+}
 export async function updateChecklistAttachmentDefault(input: ChecklistAttachmentDefaultInput): Promise<ChecklistAttachmentDefaults> { await requireSource(); try { return await request("/api/transactions/setup/checklist", { method: "PATCH", body: JSON.stringify(input) }); } finally { bumpDataVersion(); } }
 export async function getBrokerageVendors(role?: VendorRole): Promise<BrokerageVendorDirectory> { return request(`/api/vendors${role ? `?${new URLSearchParams({ role })}` : ""}`); }
 export async function createBrokerageVendor(input: CreateBrokerageVendorInput): Promise<BrokerageVendorView> { await requireSource(); try { return await request("/api/vendors", { method: "POST", body: JSON.stringify(input) }); } finally { bumpDataVersion(); } }

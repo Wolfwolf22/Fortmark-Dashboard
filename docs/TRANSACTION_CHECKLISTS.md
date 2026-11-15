@@ -9,8 +9,9 @@ rulebook or automated document verification.
 
 The full transaction file groups checklist items by stage, shows required
 completion progress, and records the time an authorized user checks an item.
-Completing or reopening an item requires confirmation. Deadlines remain separate:
-checking work does not complete a deadline, change terms, or move the stage.
+Completing or reopening an item requires confirmation. Required work can advance
+or return an active file to the appropriate stage. Deadlines and contract terms
+remain separate, and checklist completion never closes a file.
 
 Required unfinished items from every stage before the selected destination block
 forward movement. A jump from Opportunity to Financing includes the Offer,
@@ -44,18 +45,32 @@ also reads the current checklist to explain missing work. A stale browser or a
 direct API request cannot bypass the gate. Interrupted saves use the same
 explicit receipt-recovery mechanism as the transaction workspace.
 
-## Admin editing later
+## Listing checklist templates and broker review
 
-Checklist label/stage editing remains deferred. Admin file requirements,
-new-file defaults and the approved vendor directory are now available through
-Transaction setup; see [TRANSACTION_FILES_AND_VENDORS.md](TRANSACTION_FILES_AND_VENDORS.md).
-Brokerage leadership should
-approve the actual required items for its transaction types and market before
-relying on this workflow for its compliance process. Future template editing
-should create another version and explicitly apply changes to existing file
-snapshots; it must not rewrite prior completion evidence or mark new work done.
-The starter template and its database trigger must be updated together if the
-default changes before that editor exists.
+In **Transaction setup → Listing checklist**, an Admin can edit the seller
+checklist, put items in any active stage, and set required items and file
+requirements. Publication creates a version. Newly created Listing files copy
+that version and its guidance. Previous files keep their existing snapshots and
+completion records. Buyer, landlord, dual-side, and GC files use their existing
+checklists.
+
+An Admin can require broker review on the published version. After completing
+the required checklist in Closing prep, an authorized agent enters the actual
+closing date, acknowledges the file, and submits it. The file shows **Pending broker review**. A Broker or Admin
+finds it under **Transactions → Broker review**. They can send it back with
+feedback or confirm the submitted date and select **Accept and close**. Home
+reports the closing on that confirmed date. The review history records when the
+broker accepted the file.
+The agent can address returned feedback and resubmit. An edit that changes the
+transaction revision during review requires resubmission. Review decisions
+remain in the file history. The Admin queue also links to pending closed-file
+reopen requests.
+
+The local interactive Listing pilot starts with one required item left. Switch
+between Agent, Broker, and Admin using **Preview role**. **Open broker view**
+takes you to the queue. Download the sample
+closing statement from the preview bar to test attachments. The pilot uses the
+current mock closing acknowledgment. Refreshing resets the sample.
 
 ## Local preview and release
 

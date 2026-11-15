@@ -239,6 +239,20 @@
       "when": 1794031200003,
       "tag": "0033_property_list_sharing",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1794031200004,
+      "tag": "0034_listing_checklist_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1794031200005,
+      "tag": "0035_transaction_closing_review",
+      "breakpoints": true
     }
   ]
 }

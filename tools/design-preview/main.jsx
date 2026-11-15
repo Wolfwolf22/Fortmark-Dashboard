@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { StatusPill } from "@/components/ui/status-pill";
-import { PreviewNavigation, usePathname, Link as PreviewLink } from "./next-stubs";
+import { PreviewNavigation, usePathname, useRouter, Link as PreviewLink } from "./next-stubs";
 import { installPreviewTransport } from "./fixtures.mjs";
 import { connectLayoutStorage } from "@/lib/stores/layout";
 import { connectTransactionLayoutStorage } from "@/lib/stores/transaction-layout";
@@ -28,15 +28,16 @@ import ShowingToursPage from "@/app/(app)/showing-tours/page";
 import CalendarPage from "@/app/(app)/calendar/page";
 import { PREVIEW_WRITE_EVENT } from "./read-only.mjs";
 import { sampleImportCsv } from "./import-merge-fixtures.mjs";
+import { BROKER_REVIEW_PATH, listingReviewPilot, LISTING_REVIEW_PILOT, SAMPLE_LISTING_REVIEW_PATH, SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { setPreviewReviewRole } from "./sample-session.mjs";
 
+const initialReviewRole = startsAtBrokerReview() ? "broker" : "agent";
+setPreviewReviewRole(initialReviewRole);
 installPreviewTransport();
 // In-memory only: dragging in this review never touches account storage.
 const values = new Map();
 connectLayoutStorage({ getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) });
 connectTransactionLayoutStorage({ getItem: key => values.get(`transaction:${key}`) || null, setItem: (key,value) => values.set(`transaction:${key}`,value), getSnapshot: () => ({phase:"ready",message:"Sample layout · memory only"}), subscribe: () => () => {}, load:async()=>{}, flush:async()=>{}, dirty:false });
-const user = { name: "Sample Agent", email: null, imageUrl: null, role: "Admin" };
-const profile = { editable: true, display: { displayName: "Sample Agent", roleLabel: "Admin", licenseLabel: null, imageUrl: null, completion: 100 } };
-
 function DesignSystem() {
   return <section className="space-y-8" aria-label="Design foundations">
     <div><p className="text-micro">FortMark workspace</p><h2 className="mt-3 text-3xl font-semibold tracking-tight">Design foundations</h2><p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">The same typography, surfaces and controls used throughout the dashboard. These examples use no live data.</p></div>
@@ -49,9 +50,9 @@ function DesignSystem() {
   </section>;
 }
 
-function Content() {
+function Content({ roleLabel }) {
   const route = usePathname();
-  if (route === "/") return <HomeMetricsProvider><HomeHero greetingName="Sample" roleLabel="Admin" /><BentoGrid /></HomeMetricsProvider>;
+  if (route === "/") return <HomeMetricsProvider><HomeHero greetingName="Sample" roleLabel={roleLabel} /><BentoGrid /></HomeMetricsProvider>;
   if (route === "/listings") return <ListingsPage />;
   if (route.startsWith("/listings/")) return <ListingDetailPage />;
   if (route === "/transactions") return <TransactionsPage />;
@@ -65,11 +66,13 @@ function Content() {
   return <Card className="p-8"><p className="text-micro">Design preview</p><h2 className="mt-3 text-3xl font-semibold tracking-tight">{pageTitleFor(route)}</h2><p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">This preview covers the shared identity and Home layout. This destination is shown to verify navigation, active states and shared styling. Production workflows and records are not connected.</p><Button className="mt-6" onClick={() => window.history.back()}>Go back</Button></Card>;
 }
 
-function PreviewControls() {
+function PreviewControls({ reviewRole, onReviewRoleChange }) {
   const route = usePathname();
+  const router = useRouter();
   const transactionsRoute = route === "/transactions" || route.startsWith("/transactions/");
   const scenario = new URLSearchParams(window.location.search).get("scenario") || "records";
   const interactive = scenario === "interactive";
+  const pilot = listingReviewPilot();
   const [writeBlocked, setWriteBlocked] = React.useState(false);
   React.useEffect(() => {
     const blocked = () => setWriteBlocked(true);
@@ -86,10 +89,26 @@ function PreviewControls() {
       {route === "/showing-tours" && <PreviewLink href="/showing-tours?tour=86000000-0000-4000-8000-000000000001" className="font-semibold text-foreground underline underline-offset-4">Saturday buyer tour</PreviewLink>}
       {route === "/contacts" && <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(sampleImportCsv)}`} download="fortmark-synthetic-contacts.csv" className="font-semibold text-foreground underline underline-offset-4">Sample CSV</a>}
       {interactive && <button type="button" className="font-semibold text-foreground underline underline-offset-4" onClick={() => window.location.reload()}>Reset samples</button>}
+      {transactionsRoute && interactive && !pilot && <a href={`/preview?view=${encodeURIComponent(SAMPLE_LISTING_REVIEW_PATH)}&scenario=interactive&pilot=${LISTING_REVIEW_PILOT}`} className="font-semibold text-foreground underline underline-offset-4">Listing review pilot</a>}
+      {pilot && <PreviewLink href={SAMPLE_LISTING_REVIEW_PATH} className="font-semibold text-foreground underline underline-offset-4">Pilot transaction</PreviewLink>}
+      {pilot && <Button type="button" size="sm" variant="outline" onClick={() => {
+        if (reviewRole !== "admin") onReviewRoleChange("broker");
+        router.push(BROKER_REVIEW_PATH);
+      }}>Open broker view</Button>}
+      {pilot && <label className="ml-2 flex items-center gap-2">
+        Preview role
+        <select aria-label="Preview role" value={reviewRole} className="rounded border border-input bg-card px-2 py-1 text-foreground" onChange={event => onReviewRoleChange(event.target.value)}>
+          <option value="agent">Agent</option>
+          <option value="broker">Broker</option>
+          <option value="admin">Admin</option>
+        </select>
+      </label>}
       {(transactionsRoute || ["/contacts", "/property-lists", "/showings", "/showing-tours", "/calendar"].includes(route)) && <label className="ml-2 flex items-center gap-2">Preview data
         <select aria-label={route === "/calendar" ? "Preview calendar data" : route === "/contacts" ? "Preview contact data" : route === "/property-lists" ? "Preview property-list data" : route === "/showing-tours" ? "Preview saved-tour data" : route === "/showings" ? "Preview showing data" : "Preview transaction data"} value={scenario} className="rounded border border-input bg-card px-2 py-1 text-foreground" onChange={event => {
           const url = new URL(window.location.href);
           url.searchParams.set("scenario", event.target.value);
+          url.searchParams.delete("pilot");
+          url.searchParams.delete("start");
           window.location.assign(url);
         }}>
           <option value="records">Records</option>
@@ -102,7 +121,12 @@ function PreviewControls() {
         </select>
       </label>}
     </div>
-    {interactive && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
+    {pilot && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
+      {reviewRole === "agent" ? "Complete the checklist, enter the actual closing date, and acknowledge the sample closing terms to submit."
+        : "Review the agent’s actual closing date before accepting and closing the file. Switch to Agent to address returns."}{" "}
+      <a href={`data:application/pdf,${encodeURIComponent(sampleListingReviewEvidence())}`} download={SAMPLE_REVIEW_FILENAME} className="font-semibold text-foreground underline underline-offset-4">Sample closing statement</a>
+    </p>}
+    {interactive && !pilot && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
       Contact stages, next actions, needs, client information, property lists, showings, saved tours, transactions, personal calendar items, color labels, calendar reschedules, CSV import and duplicate merges can save these synthetic samples. Other writes remain blocked. Reload or Reset samples discards every change.
       {route === "/showing-tours" && <span className="ml-1">Sample addresses: Sample FortMark office, Sample client meeting point, Sample coastal meeting point.</span>}
       {(route === "/contacts" || route === "/property-lists") && <span className="ml-1">Property list examples: SAMPLE-002 and SAMPLE-003. Fictional MLS references only.</span>}
@@ -120,6 +144,21 @@ function PreviewControls() {
   </>;
 }
 function Preview() {
-  return <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} storageKey="fortmark.design-preview.theme"><TooltipProvider delayDuration={250}><PreviewNavigation><PreviewControls /><AppShell user={user} profile={profile} creationCapabilities={{ contacts: true, transactions: true, personalCalendar: true, sampleListing: false, sampleDocument: false }}><Content /></AppShell></PreviewNavigation></TooltipProvider></ThemeProvider>;
+  const [reviewRole, setReviewRole] = React.useState(initialReviewRole);
+  const pilot = listingReviewPilot();
+  const role = pilot ? { agent: "Agent", broker: "Broker", admin: "Admin" }[reviewRole] : "Admin";
+  const name = pilot ? `Sample ${role}` : "Sample Agent";
+  const user = { name, email: null, imageUrl: null, role };
+  const profile = { editable: true, display: { displayName: name, roleLabel: role, licenseLabel: null, imageUrl: null, completion: 100 } };
+  function changeReviewRole(nextRole) {
+    setPreviewReviewRole(nextRole);
+    setReviewRole(nextRole);
+  }
+  return <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} storageKey="fortmark.design-preview.theme"><TooltipProvider delayDuration={250}><PreviewNavigation>
+    <PreviewControls reviewRole={reviewRole} onReviewRoleChange={changeReviewRole} />
+    <AppShell key={role} user={user} profile={profile} creationCapabilities={{ contacts: true, transactions: true, personalCalendar: true, sampleListing: false, sampleDocument: false }}>
+      <Content roleLabel={role} />
+    </AppShell>
+  </PreviewNavigation></TooltipProvider></ThemeProvider>;
 }
 createRoot(document.getElementById("root")).render(<Preview />);

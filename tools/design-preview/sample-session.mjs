@@ -5,6 +5,7 @@ import { allPreviewContacts, duplicateNeeds, duplicateNotes, duplicateTimeline, 
 import { projectContactNeedSummary } from "../../lib/contacts/needs-summary.ts";
 import { samplePropertyLists, samplePropertyListRows } from "./property-fixtures.mjs";
 import { sampleShowingVisitTimeline } from "./showing-fixtures.mjs";
+import { listingReviewPilot, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
 
 const copy = value => value === undefined ? undefined : structuredClone(value);
 const sessionContacts = new Map(allPreviewContacts.map(contact => [contact.id, copy(contact)]));
@@ -25,6 +26,11 @@ const sessionProperties = new Map(Object.entries(samplePropertyListRows).map(([i
 const sessionPropertyAudits = [];
 
 export const SAMPLE_ACTOR = { userId: SAMPLE_AGENT_ID, role: "admin", brokerageKey: "design-preview" };
+export function setPreviewReviewRole(role) {
+  if (!listingReviewPilot()) return;
+  SAMPLE_ACTOR.userId = role === "admin" ? SAMPLE_REVIEW_ADMIN_ID : role === "broker" ? SAMPLE_BROKER_ID : SAMPLE_AGENT_ID;
+  SAMPLE_ACTOR.role = role;
+}
 export function getPreviewScenario() {
   return typeof window === "undefined" ? "records" : new URLSearchParams(window.location.search).get("scenario") || "records";
 }

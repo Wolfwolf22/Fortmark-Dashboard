@@ -2,10 +2,14 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, ListTodo } from "lucide-react";
+import { ArrowUpRight, Check, ClipboardCheck, ListTodo } from "lucide-react";
 import { useHomeMetrics } from "./metrics-provider";
 import { dueText, greetingParts } from "./hero-text";
 import { attentionIsOverdue } from "@/lib/metrics/attention";
+import { getBrokerReviewQueue } from "@/lib/data/adapters/transaction-workspace";
+import { useQuery } from "@/lib/data/hooks";
+import { useSessionUser } from "@/components/layout/session-user";
+import { canReviewListingClosings } from "@/lib/transactions/closing-review-domain";
 import { IconWell } from "@/components/ui/icon-well";
 
 /** A factual queue summary. An empty schedule is not a deal-health claim. */
@@ -62,11 +66,56 @@ function AttentionSummary() {
   );
 }
 
+function BrokerReviewSummary({ showQueue }: { showQueue: boolean }) {
+  const { data, error, refetch } = useQuery(getBrokerReviewQueue);
+  React.useEffect(() => {
+    window.addEventListener("focus", refetch);
+    return () => window.removeEventListener("focus", refetch);
+  }, [refetch]);
+  const items = error ? [] : data?.items ?? [];
+  const followUps = error ? [] : data?.mine ?? [];
+  if (!showQueue && !followUps.length) return null;
+  const statusCopy = {
+    returned: "Broker requested changes",
+    pending: "Pending broker review",
+    needs_resubmission: "Resubmit for broker review",
+  };
+  return (
+    <div className="mt-3 space-y-1.5 border-t border-border pt-3">
+      {showQueue && (
+        <Link href="/transactions?worklist=broker-review" className="group flex min-h-11 items-center gap-3 rounded-panel p-2 transition-colors hover:bg-tint">
+          <IconWell icon={ClipboardCheck} />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold">Broker review</span>
+            <span className="block text-xs text-muted-foreground">
+              {error ? "Open queue to retry" : !data ? "Loading pending files…" : items.length
+                ? `${items.length}${items.length === 100 ? "+" : ""} ${items.length === 1 ? "file needs" : "files need"} broker review`
+                : "No pending reviews"}
+            </span>
+          </span>
+          <ArrowUpRight size={14} className="shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden />
+        </Link>
+      )}
+      {followUps.map(item => (
+        <Link key={item.transactionId} href={`/transactions/${encodeURIComponent(item.transactionId)}#closing-review`} className="flex min-h-11 items-center gap-2 rounded-panel px-2 py-1 transition-colors hover:bg-tint">
+          <ClipboardCheck size={16} className="shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold">{statusCopy[item.status]}</span>
+            <span className="block truncate text-xs text-muted-foreground">{item.address}</span>
+          </span>
+          <ArrowUpRight size={14} className="shrink-0" aria-hidden />
+        </Link>
+      ))}
+    </div>
+  );
+}
+
 /** Compact welcome, real identity and a queue summary; operations lead the page. */
 export function HomeHero({ greetingName, roleLabel }: {
   greetingName: string | null;
   roleLabel: string | null;
 }) {
+  const role = useSessionUser().role;
   const { lead, name } = greetingParts(greetingName);
   const [today, setToday] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -93,6 +142,7 @@ export function HomeHero({ greetingName, roleLabel }: {
       </div>
       <aside aria-label="Needs attention summary" className="min-w-0 border-t border-border pt-4 md:border-l md:border-t-0 md:pl-7 md:pt-0">
         <AttentionSummary />
+        {role !== "Member" && <BrokerReviewSummary showQueue={canReviewListingClosings(role)} />}
       </aside>
     </section>
   );

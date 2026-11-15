@@ -4,6 +4,7 @@ import { bumpDataVersion } from "../store";
 import { getTransactionSource, TransactionsError } from "./transactions";
 import type { TransactionAttachmentUploadInput, TransactionAttachmentRemoveInput, TransactionAttachmentRequirementInput } from "../../transactions/attachment-domain";
 import type { TransactionVendorMutation } from "../../transactions/vendor-domain";
+import type { BrokerReviewQueue, ClosingReviewMutation } from "../../transactions/closing-review-domain";
 import type { TransactionChecklistMutation } from "../../transactions/checklist-domain";
 import type { TransactionWorkflowMutation } from "../../transactions/workflow-domain";
 import type { TransactionWorkspace, TransactionDeadlineMutation, UpdateTransactionWorkspaceInput } from "../../transactions/workspace-domain";
@@ -16,6 +17,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 async function requireSource() { if (await getTransactionSource() !== "db") throw new TransactionsError("sample_read_only", 403); }
 export async function getTransactionWorkspace(id: string, options?: { historyPage?: number; includeDeleted?:boolean }): Promise<TransactionWorkspace> { await requireSource(); return request(`/api/transactions/${encodeURIComponent(id)}/workspace?${new URLSearchParams({ historyPage: String(options?.historyPage ?? 1),...(options?.includeDeleted?{includeDeleted:"1"}:{}) })}`); }
+export async function getBrokerReviewQueue(): Promise<BrokerReviewQueue> {
+  if (await getTransactionSource() !== "db") return { items: [], mine: [] };
+  return request("/api/transactions/broker-review");
+}
+export async function mutateClosingReview(id: string, input: ClosingReviewMutation): Promise<TransactionWorkspace> {
+  await requireSource();
+  try {
+    return await request(`/api/transactions/${encodeURIComponent(id)}/closing-review`, { method: "POST", body: JSON.stringify(input) });
+  } finally { bumpDataVersion(); }
+}
 export async function mutateTransactionWorkflow(id:string,input:TransactionWorkflowMutation):Promise<TransactionWorkspace>{await requireSource();try{return await request(`/api/transactions/${encodeURIComponent(id)}/workflow`,{method:"POST",body:JSON.stringify(input)});}finally{bumpDataVersion();}}
 export async function updateTransactionWorkspace(id: string, input: UpdateTransactionWorkspaceInput): Promise<TransactionWorkspace> { await requireSource(); try { return await request(`/api/transactions/${encodeURIComponent(id)}/workspace`, { method: "PATCH", body: JSON.stringify(input) }); } finally { bumpDataVersion(); } }
 export async function mutateTransactionDeadline(id: string, input: TransactionDeadlineMutation): Promise<TransactionWorkspace> { await requireSource(); try { return await request(`/api/transactions/${encodeURIComponent(id)}/deadlines`, { method: "POST", body: JSON.stringify(input) }); } finally { bumpDataVersion(); } }

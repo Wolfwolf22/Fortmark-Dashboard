@@ -78,6 +78,7 @@ export type ServiceFailure =
   | "conflict" | "request_conflict" | "invalid_transaction" | "closing_deadline_conflict" | "invalid_deadline_transition" | "checklist_incomplete" | "checklist_not_ready" | "invalid_checklist_transition"
   | "invalid_attachment" | "file_too_large" | "attachment_required" | "attachment_requires_reopen" | "attachment_not_configured" | "attachment_unavailable" | "attachment_limit" | "vendor_unavailable" | "invalid_vendor_details" | "vendor_detail_not_current"
   | "invalid_property" | "property_changed" | "property_linked" | "property_import_unavailable" | "property_not_found" | "property_ambiguous" | "property_not_configured" | "property_unavailable" | "invalid_tour_link" | "tour_link_contact_conflict" | "gc_not_configured"
+  | "invalid_closing_review" | "invalid_actual_closing_date" | "actual_closing_date_changed" | "closing_review_not_available" | "closing_review_required"
   | "invalid_workflow" | "workflow_not_allowed" | "workflow_limit" | "reopen_pending" | "close_ack_required" | "terminal_reason_required";
 
 /** The role a contact takes on the deal, by which side FortMark represents. */
@@ -260,10 +261,17 @@ export async function transactionChecklistGate(ctx: TransactionContext, id: stri
   if (checklistMissingStages(checked, from, to).length) return { ok: false, reason: "checklist_not_ready" };
   return checklistBlockers(checked, from, to).length ? { ok: false, reason: "checklist_incomplete" } : { ok: true, value: true };
 }
-function checklistGateSql(id: string, from: TransactionStage, to: TransactionStage) {
+export function checklistGateSql(id: string, from: TransactionStage, to: TransactionStage) {
   const stages = checklistRequiredStages(from, to); if (!stages.length) return sql`true`;
   return sql`not exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${inArray(transactionChecklistItems.stage, [...stages])} and ${transactionChecklistItems.required}=true and (${transactionChecklistItems.completedAt} is null or (${transactionChecklistItems.attachmentRequired}=true and not exists(select 1 from ${transactionChecklistAttachments} a where a.transaction_id=transaction_checklist_items.transaction_id and a.checklist_item_id=transaction_checklist_items.id and a.removed_at is null))))
     and ${sql.join(stages.map(stage => sql`exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${transactionChecklistItems.stage}=${stage})`), sql` and `)}`;
+}
+
+export function transactionChecklistLocks(ctx: TransactionContext, id: string): TransactionWrite[] {
+  return [
+    ctx.db.select({ id: transactionChecklistItems.id }).from(transactionChecklistItems).where(eq(transactionChecklistItems.transactionId, id)).orderBy(transactionChecklistItems.id).for("update"),
+    ctx.db.select({ id: transactionChecklistAttachments.id }).from(transactionChecklistAttachments).where(eq(transactionChecklistAttachments.transactionId, id)).orderBy(transactionChecklistAttachments.id).for("update"),
+  ];
 }
 
 /** The parent, client link, deadlines, receipt and required history share one commit. */
@@ -335,6 +343,25 @@ export interface StageChangePlan {
   writes: BatchWrite[];
 }
 
+export function transactionStageValues(ctx: TransactionContext, row: TransactionRow, to: TransactionStage, revision: Date, now: Date) {
+  const today = calendarDayKey(now);
+  return {
+    stage: to,
+    updatedByUserId: ctx.actor.userId,
+    updatedAt: revision,
+    closedDate: to === "closed" ? today : row.closedDate,
+    cancelledDate: isTerminalStage(to) && to !== "closed" ? today : row.cancelledDate,
+  };
+}
+
+export function transactionStageHistoryWrites(ctx: TransactionContext, id: string, metadata: Record<string, unknown>, now?: Date): BatchWrite[] {
+  const fields = { eventType: "transaction_stage_changed", actorUserId: ctx.actor.userId, ...(now ? { createdAt: now } : {}) };
+  return [
+    ctx.db.insert(transactionEvents).values({ ...fields, transactionId: id, safeMetadata: metadata }),
+    ctx.db.insert(auditEvents).values({ ...fields, targetUserId: null, safeMetadata: { transactionId: id, ...metadata } }),
+  ];
+}
+
 /**
  * Authorize and validate a transaction stage change, and build its writes.
  *
@@ -369,6 +396,7 @@ export async function planStageChange(
   const from = row.stage as TransactionStage;
   if (!isStage(to)) return { ok: false, reason: "invalid_transition" };
   if (!canTransition(from, to)) return { ok: false, reason: "invalid_transition" };
+  if (to === "closed" && row.closingReviewRequired) return { ok: false, reason: "closing_review_required" };
   if(to==="closed"&&!closeAcknowledgementSchema.safeParse(options.closeAcknowledgement).success)return {ok:false,reason:"close_ack_required"};
   if(["cancelled","fell_through","withdrawn"].includes(to)&&!options.reason?.trim())return {ok:false,reason:"terminal_reason_required"};
 
@@ -377,8 +405,7 @@ export async function planStageChange(
   const checklist = await transactionChecklistGate(ctx, id, from, to); if (!checklist.ok) return checklist;
   const requestId = options.requestId ?? randomUUID(), next = nextTransactionRevision(row, now);
   const hash = createPayloadHash({ id, stage: to, expectedUpdatedAt: options.expectedUpdatedAt,...options.closeAcknowledgement?{closeAcknowledgement:options.closeAcknowledgement}:{},...options.reason?{reason:options.reason}:{}});
-  const guard = transactionRevisionGuard(ctx, row, expected);
-  const today = calendarDayKey(now);
+  const guard = and(transactionRevisionGuard(ctx, row, expected), to === "closed" ? eq(transactions.closingReviewRequired, false) : undefined);
   // A manual change records exactly what it always recorded, so existing
   // history stays comparable.
   const extra = mechanism === "manual" ? {} : { mechanism, ...(options.metadata ?? {}) };
@@ -392,31 +419,10 @@ export async function planStageChange(
       to,
       writes: [
         ...transactionWriteLocks(ctx, id),
-        ctx.db.select({ id: transactionChecklistItems.id }).from(transactionChecklistItems).where(eq(transactionChecklistItems.transactionId, id)).orderBy(transactionChecklistItems.id).for("update"),
-        ctx.db.select({ id: transactionChecklistAttachments.id }).from(transactionChecklistAttachments).where(eq(transactionChecklistAttachments.transactionId, id)).orderBy(transactionChecklistAttachments.id).for("update"),
+        ...transactionChecklistLocks(ctx, id),
         ctx.db.insert(transactionWriteRequests).values({ actorUserId: ctx.actor.userId, requestId, transactionId: id, action: "stage", payloadHash: sql`case when exists(select 1 from ${transactions} where ${guard}) and ${checklistGateSql(id, from, to)} then ${hash}::text else null end`, result: { transactionId: id, updatedAt: next.toISOString() }, createdAt: now }),
-        ctx.db
-          .update(transactions)
-          .set({
-            stage: to,
-            updatedByUserId: ctx.actor.userId,
-            updatedAt: next,
-            closedDate: to === "closed" ? today : row.closedDate,
-            cancelledDate: isTerminalStage(to) && to !== "closed" ? today : row.cancelledDate,
-          })
-          .where(guard),
-        ctx.db.insert(transactionEvents).values({
-          transactionId: row.id,
-          actorUserId: ctx.actor.userId,
-          eventType: "transaction_stage_changed",
-          safeMetadata: safe,
-        }),
-        ctx.db.insert(auditEvents).values({
-          eventType: "transaction_stage_changed",
-          actorUserId: ctx.actor.userId,
-          targetUserId: null,
-          safeMetadata: safe ? { transactionId: row.id, ...safe } : { transactionId: row.id },
-        }),
+        ctx.db.update(transactions).set(transactionStageValues(ctx, row, to, next, now)).where(guard),
+        ...transactionStageHistoryWrites(ctx, row.id, safe),
         ...(options.reason?[ctx.db.insert(transactionPrivateNotes).values({transactionId:id,authorUserId:ctx.actor.userId,body:`${to}: ${options.reason.trim()}`,createdAt:now,updatedAt:next})]:[]),
       ],
     },
