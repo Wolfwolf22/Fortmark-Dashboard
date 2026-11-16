@@ -3,7 +3,7 @@ import { apiPath } from "@/lib/routes";
 import { bumpDataVersion } from "../store";
 import { getTransactionSource, TransactionsError } from "./transactions";
 import type { ChecklistAttachmentDefaults, ChecklistAttachmentDefaultInput } from "../../transactions/attachment-domain";
-import type { ListingChecklistTemplate, PublishListingChecklistInput } from "../../transactions/listing-checklist-template";
+import type { ChecklistTemplate, PublishChecklistTemplateInput } from "../../transactions/checklist-template";
 import type { BrokerageVendorDirectory, BrokerageVendorView, CreateBrokerageVendorInput, UpdateBrokerageVendorInput, VendorRole } from "../../transactions/vendor-domain";
 async function requireSource() { if (await getTransactionSource() !== "db") throw new TransactionsError("sample_read_only", 403); }
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -15,15 +15,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 export async function getChecklistAttachmentDefaults(): Promise<ChecklistAttachmentDefaults> { return request("/api/transactions/setup/checklist"); }
-export async function getListingChecklistTemplate(): Promise<ListingChecklistTemplate> {
+export async function getListingChecklistTemplate(): Promise<ChecklistTemplate> {
   return request("/api/transactions/setup/listing-checklist");
 }
-export async function publishListingChecklistTemplate(input: PublishListingChecklistInput): Promise<ListingChecklistTemplate> {
+export async function getBuyerChecklistTemplate(): Promise<ChecklistTemplate> {
+  return request("/api/transactions/setup/buyer-checklist");
+}
+async function publishChecklistTemplate(path: string, input: PublishChecklistTemplateInput): Promise<ChecklistTemplate> {
   try {
-    return await request("/api/transactions/setup/listing-checklist", { method: "POST", body: JSON.stringify(input) });
+    return await request(path, { method: "POST", body: JSON.stringify(input) });
   } finally {
     bumpDataVersion();
   }
+}
+export function publishListingChecklistTemplate(input: PublishChecklistTemplateInput): Promise<ChecklistTemplate> {
+  return publishChecklistTemplate("/api/transactions/setup/listing-checklist", input);
+}
+export function publishBuyerChecklistTemplate(input: PublishChecklistTemplateInput): Promise<ChecklistTemplate> {
+  return publishChecklistTemplate("/api/transactions/setup/buyer-checklist", input);
 }
 export async function updateChecklistAttachmentDefault(input: ChecklistAttachmentDefaultInput): Promise<ChecklistAttachmentDefaults> { await requireSource(); try { return await request("/api/transactions/setup/checklist", { method: "PATCH", body: JSON.stringify(input) }); } finally { bumpDataVersion(); } }
 export async function getBrokerageVendors(role?: VendorRole): Promise<BrokerageVendorDirectory> { return request(`/api/vendors${role ? `?${new URLSearchParams({ role })}` : ""}`); }

@@ -617,7 +617,7 @@ export type TransactionChecklistItemRow = typeof transactionChecklistItems.$infe
 export const transactionListingChecklistTemplates = pgTable("transaction_listing_checklist_templates", {
   brokerageKey: text("brokerage_key").notNull(),
   version: integer("version").notNull(),
-  items: jsonb("items").$type<import("../transactions/listing-checklist-template.ts").ListingChecklistTemplateItem[]>().notNull(),
+  items: jsonb("items").$type<import("../transactions/checklist-template.ts").ChecklistTemplateItem[]>().notNull(),
   requiresBrokerReview: boolean("requires_broker_review").notNull(),
   publishedByUserId: uuid("published_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
   requestId: uuid("request_id").notNull(),
@@ -629,6 +629,24 @@ export const transactionListingChecklistTemplates = pgTable("transaction_listing
   check("listing_checklist_template_version_check", sql`${t.version} > 0`),
   check("listing_checklist_template_items_check", sql`case when jsonb_typeof(${t.items}) = 'array' then jsonb_array_length(${t.items}) between 6 and 24 else false end`),
   check("listing_checklist_template_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+
+/** The database stores custom Buyer publications from version 2 onward. */
+export const transactionBuyerChecklistTemplates = pgTable("transaction_buyer_checklist_templates", {
+  brokerageKey: text("brokerage_key").notNull(),
+  version: integer("version").notNull(),
+  items: jsonb("items").$type<import("../transactions/checklist-template.ts").ChecklistTemplateItem[]>().notNull(),
+  requiresBrokerReview: boolean("requires_broker_review").notNull(),
+  publishedByUserId: uuid("published_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ columns: [t.brokerageKey, t.version] }),
+  unique("buyer_checklist_template_request").on(t.publishedByUserId, t.requestId),
+  check("buyer_checklist_template_version_check", sql`${t.version} > 1`),
+  check("buyer_checklist_template_items_check", sql`case when jsonb_typeof(${t.items}) = 'array' then jsonb_array_length(${t.items}) between 6 and 24 else false end`),
+  check("buyer_checklist_template_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
 ]);
 
 /** Append-retained work records. Removal hides a row; it never removes its audit history. */

@@ -15,37 +15,44 @@ import type { ChecklistAttachmentDefaults, ChecklistAttachmentDefaultInput } fro
 import { VENDOR_ROLES, VENDOR_ROLE_LABELS, brokerageVendorFieldsSchema, type BrokerageVendorView, type BrokerageVendorFields, type BrokerageVendorDirectory, type VendorRole, type CreateBrokerageVendorInput, type UpdateBrokerageVendorInput } from "@/lib/transactions/vendor-domain";
 import { transactionAttempt, transactionFailure, transactionWriteUncertain } from "./workspace-state";
 import { vendorIdentity } from "./transaction-vendors";
-import { ListingChecklistTemplatePanel } from "./listing-checklist-template";
+import type { ChecklistTemplateSide } from "@/lib/transactions/checklist-template";
+import { ChecklistTemplatePanel } from "./checklist-template";
 type DefaultItem=ChecklistAttachmentDefaults["items"][number];
 export function TransactionSetupDialog({ open, canManage, onClose }: { open: boolean; canManage: boolean; onClose: () => void }) {
-  const [tab, setTab] = useState<"defaults" | "vendors" | "listing">("defaults");
+  const [tab, setTab] = useState<"defaults" | "vendors" | ChecklistTemplateSide>("defaults");
   const [pending, setPending] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [openedListing, setOpenedListing] = useState(false);
+  const [openedTemplates, setOpenedTemplates] = useState<ChecklistTemplateSide[]>([]);
   const [vendorMemory, setVendorMemory] = useState<VendorEditorMemory | null>(null);
-  const tabs = [["defaults", "File defaults"], ["listing", "Listing checklist"], ["vendors", "Vendor directory"]] as const;
+  const tabs = [["defaults", "File defaults"], ["listing", "Listing checklist"], ["buyer", "Buyer checklist"], ["vendors", "Vendor directory"]] as const;
+  const editingTemplate = tab === "listing" || tab === "buyer";
 
   return <Dialog open={open} onOpenChange={next => { if (!next && !publishing) onClose(); }}>
     <DialogContent
       className="flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
       hideClose={publishing}
-      onPointerDownOutside={event => { if (tab === "listing") event.preventDefault(); }}
-      onEscapeKeyDown={event => { if (tab === "listing") event.preventDefault(); }}
+      onPointerDownOutside={event => { if (editingTemplate) event.preventDefault(); }}
+      onEscapeKeyDown={event => { if (editingTemplate) event.preventDefault(); }}
     >
       <DialogHeader className="shrink-0 border-b border-border p-5 pr-12">
         <DialogTitle>Transaction setup</DialogTitle>
-        <DialogDescription>Manage Listing checklists, attachment defaults and approved vendors.</DialogDescription>
+        <DialogDescription>Manage Buyer and Listing checklists, attachment defaults and approved vendors.</DialogDescription>
       </DialogHeader>
       {canManage ? <>
         <div role="group" aria-label="Transaction setup section" className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-4 py-2">
           {tabs.map(([key, label]) => <Button key={key} type="button" variant={tab === key ? "default" : "ghost"} size="sm"
             className="shrink-0" disabled={pending || publishing || Boolean(vendorMemory)} aria-pressed={tab === key}
-            onClick={() => { setTab(key); if (key === "listing") setOpenedListing(true); }}>{label}</Button>)}
+            onClick={() => {
+              setTab(key);
+              if (key === "buyer" || key === "listing") {
+                setOpenedTemplates(sides => sides.includes(key) ? sides : [...sides, key]);
+              }
+            }}>{label}</Button>)}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {tab === "defaults" && <ChecklistDefaultsPanel />}
           {tab === "vendors" && <VendorDirectoryPanel memory={vendorMemory} onMemoryChange={setVendorMemory} onPendingChange={setPending} />}
-          {openedListing && <div hidden={tab !== "listing"}><ListingChecklistTemplatePanel onPendingChange={setPublishing} /></div>}
+          {openedTemplates.map(side => <div key={side} hidden={tab !== side}><ChecklistTemplatePanel side={side} onPendingChange={setPublishing} /></div>)}
         </div>
       </> : <p role="alert" className="p-5 text-sm">Transaction setup is available to admins only.</p>}
       <DialogFooter className="shrink-0 border-t border-border p-4">
@@ -56,7 +63,7 @@ export function TransactionSetupDialog({ open, canManage, onClose }: { open: boo
 }
 export function ChecklistDefaultsPanel(){
  const query=useQuery(getChecklistAttachmentDefaults,[]),[accepted,setAccepted]=useState<ChecklistAttachmentDefaults|null>(null),[proposal,setProposal]=useState<{item:DefaultItem;required:boolean}|null>(null),data=query.data?.canManage===false?query.data:accepted??query.data;
- return <div className="space-y-4"><div className="flex flex-wrap items-start justify-between gap-3"><p className="max-w-lg text-xs leading-relaxed text-muted-foreground">Applies to new transactions using the starter checklist. Published Listing templates set their own file requirements.</p><Button type="button" variant="ghost" size="sm" disabled={query.loading} onClick={()=>{setAccepted(null);query.refetch();}}><RefreshCw aria-hidden/>Refresh defaults</Button></div>{query.error&&<p role="alert" className="text-sm">{transactionFailure(query.error)}</p>}{!data?<p role="status" className="text-sm">{query.loading?"Loading attachment defaults…":"Defaults are unavailable."}</p>:!data.canManage?<p role="alert" className="text-sm">You no longer have permission to manage attachment defaults.</p>:<div className="space-y-5">{ACTIVE_STAGES.map(stage=><section key={stage}><h3 className="mb-2 text-sm font-semibold">{TRANSACTION_STAGE_LABELS[stage]}</h3><div className="divide-y divide-border rounded-panel border border-border px-3">{data.items.filter(item=>item.stage===stage).map(item=><label key={item.templateKey} className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3"><span className="min-w-0 break-words text-sm leading-relaxed">{item.label}<span className="mt-1 block text-xs text-muted-foreground">{item.attachmentRequired?"File required on new files":"File optional on new files"}</span></span><Checkbox checked={item.attachmentRequired} disabled={query.loading} aria-label={`Require file by default: ${item.label}`} onCheckedChange={value=>{if(typeof value==="boolean"&&value!==item.attachmentRequired)setProposal({item,required:value});}}/></label>)}</div></section>)}</div>}{proposal&&<ChecklistDefaultReview item={proposal.item} required={proposal.required} onClose={()=>setProposal(null)} onSaved={setAccepted}/>}</div>;
+ return <div className="space-y-4"><div className="flex flex-wrap items-start justify-between gap-3"><p className="max-w-lg text-xs leading-relaxed text-muted-foreground">Applies to new transactions using the starter checklist. Buyer checklists and published Listing checklists set their own file requirements.</p><Button type="button" variant="ghost" size="sm" disabled={query.loading} onClick={()=>{setAccepted(null);query.refetch();}}><RefreshCw aria-hidden/>Refresh defaults</Button></div>{query.error&&<p role="alert" className="text-sm">{transactionFailure(query.error)}</p>}{!data?<p role="status" className="text-sm">{query.loading?"Loading attachment defaults…":"Defaults are unavailable."}</p>:!data.canManage?<p role="alert" className="text-sm">You no longer have permission to manage attachment defaults.</p>:<div className="space-y-5">{ACTIVE_STAGES.map(stage=><section key={stage}><h3 className="mb-2 text-sm font-semibold">{TRANSACTION_STAGE_LABELS[stage]}</h3><div className="divide-y divide-border rounded-panel border border-border px-3">{data.items.filter(item=>item.stage===stage).map(item=><label key={item.templateKey} className="flex min-h-14 cursor-pointer items-center justify-between gap-4 py-3"><span className="min-w-0 break-words text-sm leading-relaxed">{item.label}<span className="mt-1 block text-xs text-muted-foreground">{item.attachmentRequired?"File required on new files":"File optional on new files"}</span></span><Checkbox checked={item.attachmentRequired} disabled={query.loading} aria-label={`Require file by default: ${item.label}`} onCheckedChange={value=>{if(typeof value==="boolean"&&value!==item.attachmentRequired)setProposal({item,required:value});}}/></label>)}</div></section>)}</div>}{proposal&&<ChecklistDefaultReview item={proposal.item} required={proposal.required} onClose={()=>setProposal(null)} onSaved={setAccepted}/>}</div>;
 }
 export function ChecklistDefaultReview({item:initial,required,onClose,onSaved}:{item:DefaultItem;required:boolean;onClose:()=>void;onSaved:(defaults:ChecklistAttachmentDefaults)=>void}){
  const [item,setItem]=useState(initial),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[blocked,setBlocked]=useState(false),[error,setError]=useState<string|null>(null),[fresh,setFresh]=useState<ChecklistAttachmentDefaults|null>(null),attempt=useRef<ChecklistAttachmentDefaultInput>({requestId:crypto.randomUUID(),templateKey:item.templateKey,attachmentRequired:required,expectedUpdatedAt:item.updatedAt});

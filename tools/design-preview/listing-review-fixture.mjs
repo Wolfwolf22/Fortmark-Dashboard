@@ -1,17 +1,19 @@
-export const LISTING_REVIEW_PILOT = "listing-review";
 export const BROKER_REVIEW_PATH = "/transactions?worklist=broker-review";
-export const SAMPLE_LISTING_REVIEW_PATH = "/transactions/sample-listing-review";
-export const SAMPLE_LISTING_REVIEW_ID = "88000000-0000-4000-8000-000000000101";
 export const SAMPLE_BROKER_ID = "30000000-0000-4000-8000-000000000003";
-
 export const SAMPLE_REVIEW_ADMIN_ID = "30000000-0000-4000-8000-000000000004";
 
-export function listingReviewPilot(params = new URLSearchParams(globalThis.window?.location?.search)) {
-  return params.get("scenario") === "interactive" && params.get("pilot") === LISTING_REVIEW_PILOT;
+export const closingReviewPilots = [
+  { key: "listing-review", side: "listing", label: "Listing", path: "/transactions/sample-listing-review", id: "88000000-0000-4000-8000-000000000101" },
+  { key: "buyer-review", side: "buyer", label: "Buyer", path: "/transactions/sample-buyer-review", id: "88000000-0000-4000-8000-000000000102" },
+];
+
+export function closingReviewPilot(params = new URLSearchParams(globalThis.window?.location?.search)) {
+  if (params.get("scenario") !== "interactive") return undefined;
+  return closingReviewPilots.find(pilot => pilot.key === params.get("pilot"));
 }
 
 export function startsAtBrokerReview(params = new URLSearchParams(globalThis.window?.location?.search)) {
-  return listingReviewPilot(params) && params.get("start") === "broker";
+  return Boolean(closingReviewPilot(params)) && params.get("start") === "broker";
 }
 
 export const SAMPLE_REVIEW_FILENAME = "sample-closing-statement.pdf";

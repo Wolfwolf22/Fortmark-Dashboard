@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "../../lib/transactions/close-acknowledgement.ts";
 import { calendarDayKey } from "../../lib/transactions/calendar-days.ts";
 import { getPreviewMetrics, installPreviewTransport } from "./fixtures.mjs";
-import { SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence } from "./listing-review-fixture.mjs";
+import { closingReviewPilots, SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence } from "./listing-review-fixture.mjs";
 import { setPreviewReviewRole } from "./sample-session.mjs";
 
+const side = process.argv[2] ?? "listing";
+const pilot = closingReviewPilots.find(example => example.side === side);
+assert(pilot, "Pass listing or buyer");
+const otherSide = side === "listing" ? "buyer" : "listing";
+const starterVersion = side === "buyer" ? 1 : null;
 globalThis.window = Object.assign(new EventTarget(), {
   location: {
     origin: "http://127.0.0.1:4173",
-    search: "?scenario=interactive&pilot=listing-review&view=%2Ftransactions%2Fsample-listing-review",
+    search: `?scenario=interactive&pilot=${pilot.key}&view=${encodeURIComponent(pilot.path)}`,
   },
 });
 installPreviewTransport();
@@ -16,8 +21,9 @@ setPreviewReviewRole("agent");
 
 const root = "/api/transactions";
 const queue = `${root}/broker-review`;
-const template = `${root}/setup/listing-checklist`;
-const file = `${root}/sample-listing-review`;
+const template = `${root}/setup/${side}-checklist`;
+const otherTemplate = `${root}/setup/${otherSide}-checklist`;
+const file = `/api${pilot.path}`;
 const request = (path, body, method = "POST") => window.fetch(path, body === undefined ? undefined : {
   method, body: body instanceof FormData ? body : JSON.stringify(body),
 });
@@ -41,10 +47,12 @@ const review = (workspace, fields, status) => json(`${file}/closing-review`, ver
 const close = { stage: "closed", closeAcknowledgement };
 
 let workspace = await json(`${file}/workspace`);
+assert.equal(workspace.transaction.side, side);
 assert.equal(workspace.closingReview.status, "not_submitted");
 assert.equal(workspace.checklist.progress.required - workspace.checklist.progress.completed, 1);
 assert.equal((await review(workspace, { action: "submit" }, 409)).error, "checklist_incomplete");
 const finalItem = workspace.checklist.items.find(item => !item.completedAt);
+assert.equal(finalItem.templateKey, side === "buyer" ? "buyer.handoff" : "listing.closing-details");
 workspace = await json(`${file}/checklist`, versioned(workspace, {
   itemId: finalItem.id, expectedItemUpdatedAt: finalItem.updatedAt, action: "complete",
 }));
@@ -66,7 +74,9 @@ const reviewId = workspace.closingReview.rounds[0].id;
 assert.equal((await review(workspace, { action: "approve", reviewId }, 403)).error, "forbidden");
 
 setPreviewReviewRole("broker");
-assert.equal((await json(queue)).items[0].id, reviewId);
+const queued = (await json(queue)).items[0];
+assert.equal(queued.id, reviewId);
+assert.equal(queued.side, side);
 assert.equal((await json(`${file}/workspace`)).closingReview.canDecide, true);
 assert.equal((await review(workspace, { action: "return", reviewId, reason: "   " }, 400)).error, "invalid_closing_review");
 const reason = "Please attach the sample closing statement.";
@@ -79,7 +89,7 @@ assert.equal(JSON.stringify(workspace.history).includes(reason), false);
 
 setPreviewReviewRole("agent");
 assert.equal((await json(queue)).mine[0].status, "returned");
-const item = workspace.checklist.items.find(item => item.templateKey === "listing.final-file");
+const item = workspace.checklist.items.find(item => item.templateKey === `${side}.final-file`);
 const form = new FormData();
 for (const [key, value] of Object.entries(versioned(workspace, { expectedItemUpdatedAt: item.updatedAt }))) form.set(key, value);
 const evidence = sampleListingReviewEvidence();
@@ -121,37 +131,42 @@ assert.equal(workspace.canEdit, false);
 assert.equal(workspace.closingReview.status, "approved");
 assert.equal((await json(queue)).mine.length, 0);
 assert.equal(closedOnActualMonth(), closedCount + 1);
-assert(getPreviewMetrics().activity.data.some(event => event.kind === "transaction_closed" && event.subject === "Sample Seabreeze Listing"));
+assert(getPreviewMetrics().activity.data.some(event => event.kind === "transaction_closed" && event.subject === workspace.transaction.address));
 
 await json(template, undefined, 403);
 setPreviewReviewRole("broker");
 await json(template, undefined, 403);
 setPreviewReviewRole("admin");
 const starter = await json(template);
-assert.equal(starter.version, null);
+assert.equal(starter.version, starterVersion);
+const otherStarter = await json(otherTemplate);
+const customLabel = `Pilot ${side} engagement`;
 const publish = {
   requestId: crypto.randomUUID(),
-  expectedVersion: null,
+  expectedVersion: starterVersion,
   requiresBrokerReview: true,
-  items: starter.items.map((item, index) => index ? item : { ...item, label: "Pilot listing engagement", attachmentRequired: true }),
+  items: starter.items.map((item, index) => index ? item : { ...item, label: customLabel, attachmentRequired: true }),
 };
 const published = await json(template, publish);
-assert.equal(published.version, 1);
+assert.equal(published.version, (starterVersion ?? 0) + 1);
 assert.deepEqual(await json(template, publish), published);
 assert.equal((await json(template, { ...publish, requestId: crypto.randomUUID() }, 409)).error, "conflict");
+assert.deepEqual(await json(otherTemplate), otherStarter);
 setPreviewReviewRole("agent");
 const create = (side) => json(root, {
   requestId: crypto.randomUUID(), addressLine1: "Sample template snapshot", city: "Fort Lauderdale", side, transactionType: "residential_sale",
   ...(side === "listing" ? { listingGoLiveDate: "2026-10-01", listingExpirationDate: "2027-01-01" } : {}),
 }, 201);
-const created = await create("listing");
+const created = await create(side);
 const inherited = await json(`${root}/${created.transaction.id}/workspace`);
-assert.equal(inherited.checklist.templateVersion, "listing-v1");
-assert.equal(inherited.checklist.items[0].label, "Pilot listing engagement");
+assert.equal(inherited.checklist.templateVersion, `${side}-v${published.version}`);
+assert.equal(inherited.checklist.items[0].label, customLabel);
 assert.equal(inherited.checklist.items[0].attachmentRequired, true);
 assert.equal(inherited.closingReview.required, true);
-const buyer = await create("buyer");
-assert.equal((await json(`${root}/${buyer.transaction.id}/workspace`)).closingReview, undefined);
+const other = await create(otherSide);
+const otherFile = await json(`${root}/${other.transaction.id}/workspace`);
+assert.equal(otherFile.closingReview?.required, otherSide === "buyer" ? true : undefined);
+assert.notEqual(otherFile.checklist.items[0].label, customLabel);
 assert.equal((await json(`${file}/workspace`)).checklist.templateVersion, workspace.checklist.templateVersion);
 
-console.log("PASS Listing checklist and broker review preview: agent and broker roles, send back, attachment, resubmit, revision safety, close and Home, versioned templates");
+console.log(`PASS ${pilot.label} checklist and broker review preview: agent and broker roles, send back, attachment, resubmit, revision safety, close and Home, versioned templates`);

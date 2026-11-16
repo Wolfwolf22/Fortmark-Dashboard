@@ -253,6 +253,13 @@
       "when": 1794031200005,
       "tag": "0035_transaction_closing_review",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1794031200006,
+      "tag": "0036_buyer_checklist_templates",
+      "breakpoints": true
     }
   ]
 }

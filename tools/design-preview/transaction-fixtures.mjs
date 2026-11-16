@@ -6,17 +6,20 @@ import { contactTransactionIds } from "./import-merge-fixtures.mjs";
 import { calendarDayKey } from "../../lib/transactions/calendar-days.ts";
 import { DEFAULT_TRANSACTION_CHECKLIST, TRANSACTION_CHECKLIST_VERSION } from "../../lib/transactions/checklist-domain.ts";
 import { LISTING_CHECKLIST_STARTER } from "../../lib/transactions/listing-checklist-template.ts";
+import { BUYER_CHECKLIST_STARTER } from "../../lib/transactions/buyer-checklist-template.ts";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "../../lib/transactions/close-acknowledgement.ts";
 import { EMPTY_LISTING_PLAN } from "../../lib/transactions/workflow-domain.ts";
-import { SAMPLE_LISTING_REVIEW_ID, SAMPLE_LISTING_REVIEW_PATH, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { closingReviewPilot, closingReviewPilots, startsAtBrokerReview } from "./listing-review-fixture.mjs";
 
 const day = offset => new Date(Date.parse(`${calendarDayKey(contactFixtureNow)}T12:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
 const stamp = offset => new Date(contactFixtureNow.getTime() + offset * 86400000).toISOString();
 const fixtureAliases = visualTransactions.map((deal, index) => [deal.id, `88000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`]);
 const ids = new Map(fixtureAliases), names = new Map(fixtureAliases.map(([alias, id]) => [id, alias]));
-const reviewAlias = SAMPLE_LISTING_REVIEW_PATH.split("/").at(-1);
-ids.set(reviewAlias, SAMPLE_LISTING_REVIEW_ID);
-names.set(SAMPLE_LISTING_REVIEW_ID, reviewAlias);
+for (const pilot of closingReviewPilots) {
+  const alias = pilot.path.split("/").at(-1);
+  ids.set(alias, pilot.id);
+  names.set(pilot.id, alias);
+}
 export const previewTransactionId = id => ids.get(id) || id;
 export const previewTransactionPublicId = id => names.get(id) || id;
 const closingOffsets = [null, 25, 18, 3, null, -8];
@@ -41,69 +44,72 @@ export const SAMPLE_FOREIGN_TRANSACTION_ID = "88000000-0000-4000-8000-0000000009
 sampleTransactionBundles.push({ row: { ...structuredClone(sampleTransactionBundles[0].row), id: SAMPLE_FOREIGN_TRANSACTION_ID, brokerageKey: "other-design-preview", agentUserId: SAMPLE_COLLEAGUE_ID, addressLine1: "Sample other brokerage private file" }, parties: [], deadlines: [], checklist: [], history: [] });
 
 const closingFile = sampleTransactionBundles.find(bundle => bundle.row.stage === "closing_prep");
-const listingReviewItemId = index => `92000000-0000-4000-8000-${String(10100 + index).padStart(12, "0")}`;
 const reviewSeedRevision = stamp(-1);
-const submittedSample = startsAtBrokerReview();
-export const sampleListingReviewBundle = {
-  row: {
-    ...closingFile.row,
-    id: SAMPLE_LISTING_REVIEW_ID,
-    addressLine1: "Sample Seabreeze Listing",
-    side: "listing",
-    listingKey: null,
-    agentUserId: SAMPLE_AGENT_ID,
-    closingReviewRequired: true,
-    checklistTemplateVersion: "listing-pilot-v1",
-    listingPlan: { ...EMPTY_LISTING_PLAN, goLiveDate: day(-32), expirationDate: day(58), status: "active" },
-    notes: submittedSample ? "Sample seller file submitted with an agent closing acknowledgement." : "Sample seller file ready for the final checklist confirmation and broker review.",
-    updatedAt: reviewSeedRevision,
-  },
-  parties: [{
-    ...closingFile.parties[0],
-    id: "89000000-0000-4000-8000-000000010100",
-    transactionId: SAMPLE_LISTING_REVIEW_ID,
-    role: "seller",
-    displayName: "Sample Seabreeze Seller",
-    contactId: null,
-  }],
-  deadlines: closingFile.deadlines.map((deadline, index) => ({
-    ...deadline,
-    id: `90000000-0000-4000-8000-${String(10100 + index).padStart(12, "0")}`,
-    transactionId: SAMPLE_LISTING_REVIEW_ID,
-  })),
-  checklist: LISTING_CHECKLIST_STARTER.items.map((item, sortOrder) => {
-    const complete = submittedSample || item.templateKey !== "listing.closing-details";
-    return {
-      ...item,
-      id: listingReviewItemId(sortOrder),
-      transactionId: SAMPLE_LISTING_REVIEW_ID,
-      sortOrder,
-      attachments: [],
-      completedAt: complete ? reviewSeedRevision : null,
-      completedByUserId: complete ? SAMPLE_AGENT_ID : null,
-      createdAt: stamp(-35),
+export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
+  const listing = pilot.side === "listing";
+  const template = listing ? LISTING_CHECKLIST_STARTER : BUYER_CHECKLIST_STARTER;
+  const lastClosingItem = template.items.filter(item => item.stage === "closing_prep").at(-1);
+  const submittedSample = startsAtBrokerReview() && closingReviewPilot()?.key === pilot.key;
+  const recordId = (prefix, position = 0) => `${prefix}000000-0000-4000-8000-${String(10100 + index * 100 + position).padStart(12, "0")}`;
+  return {
+    row: {
+      ...closingFile.row,
+      id: pilot.id,
+      addressLine1: listing ? "Sample Seabreeze Listing" : "Sample Harbor Purchase",
+      side: pilot.side,
+      listingKey: null,
+      agentUserId: SAMPLE_AGENT_ID,
+      closingReviewRequired: true,
+      checklistTemplateVersion: listing ? "listing-pilot-v1" : `buyer-v${template.version}`,
+      listingPlan: listing ? { ...EMPTY_LISTING_PLAN, goLiveDate: day(-32), expirationDate: day(58), status: "active" } : EMPTY_LISTING_PLAN,
+      notes: submittedSample ? "Sample file submitted with an agent closing acknowledgement." : "Sample file ready for the final checklist confirmation and broker review.",
       updatedAt: reviewSeedRevision,
-    };
-  }),
-  history: submittedSample ? [{
-    id: "91000000-0000-4000-8000-000000010100",
-    eventType: "transaction_updated",
-    action: "submit_closing_review",
-    fields: ["closingReview", "closeAcknowledgement"],
-    createdAt: reviewSeedRevision,
-  }] : [],
-  closingReviewRounds: submittedSample ? [{
-    id: "95000000-0000-4000-8000-000000010100",
-    submittedAt: reviewSeedRevision,
-    submittedByName: "Sample Agent",
-    submissionNote: "The Listing checklist is complete. Please review the closing file.",
-    actualClosingDate: day(-1),
-    acknowledgementVersion: CLOSE_ACKNOWLEDGEMENT_VERSION,
-    acknowledgedAt: reviewSeedRevision,
-    status: "pending",
-    decidedAt: null,
-    decidedByName: null,
-    reason: null,
-    fileRevision: reviewSeedRevision,
-  }] : [],
-};
+    },
+    parties: [{
+      ...closingFile.parties[0],
+      id: recordId("89"),
+      transactionId: pilot.id,
+      role: listing ? "seller" : "buyer",
+      displayName: listing ? "Sample Seabreeze Seller" : "Sample Harbor Buyer",
+      contactId: null,
+    }],
+    deadlines: closingFile.deadlines.map((deadline, position) => ({
+      ...deadline, id: recordId("90", position), transactionId: pilot.id,
+    })),
+    checklist: template.items.map((item, sortOrder) => {
+      const complete = submittedSample || item.templateKey !== lastClosingItem.templateKey;
+      return {
+        ...item,
+        id: recordId("92", sortOrder),
+        transactionId: pilot.id,
+        sortOrder,
+        attachments: [],
+        completedAt: complete ? reviewSeedRevision : null,
+        completedByUserId: complete ? SAMPLE_AGENT_ID : null,
+        createdAt: stamp(-35),
+        updatedAt: reviewSeedRevision,
+      };
+    }),
+    history: submittedSample ? [{
+      id: recordId("91"),
+      eventType: "transaction_updated",
+      action: "submit_closing_review",
+      fields: ["closingReview", "closeAcknowledgement"],
+      createdAt: reviewSeedRevision,
+    }] : [],
+    closingReviewRounds: submittedSample ? [{
+      id: recordId("95"),
+      submittedAt: reviewSeedRevision,
+      submittedByName: "Sample Agent",
+      submissionNote: `The ${pilot.label} checklist is complete. Please review the closing file.`,
+      actualClosingDate: day(-1),
+      acknowledgementVersion: CLOSE_ACKNOWLEDGEMENT_VERSION,
+      acknowledgedAt: reviewSeedRevision,
+      status: "pending",
+      decidedAt: null,
+      decidedByName: null,
+      reason: null,
+      fileRevision: reviewSeedRevision,
+    }] : [],
+  };
+});

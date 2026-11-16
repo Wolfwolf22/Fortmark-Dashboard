@@ -33,13 +33,14 @@ export function TransactionChecklistCard({ workspace, canEdit, onReview, onFiles
 }) {
   const { checklist, transaction } = workspace;
   const progress = checklist.progress;
-  const listingVersion = /^listing-(?:pilot-)?v(\d+)$/.exec(checklist.templateVersion)?.[1];
+  const version = /^(buyer|listing)-(?:pilot-)?v(\d+)$/.exec(checklist.templateVersion);
+  const templateLabel = version?.[1] === "buyer" ? "Buyer" : "Listing";
   return (
     <Card id="transaction-checklist" tabIndex={-1} className="min-w-0 scroll-mt-44 p-4 sm:scroll-mt-24 sm:p-5">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5"><IconWell icon={ClipboardCheck} /><h3 className="text-base font-semibold tracking-tight">Stage checklist</h3></div>
-          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{listingVersion ? `Listing checklist · Version ${listingVersion}` : "Brokerage starter checklist."}</p>
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{version ? `${templateLabel} checklist · Version ${version[2]}` : "Brokerage starter checklist."}</p>
         </div>
         <p className="shrink-0 text-xs font-semibold tabular">{progress.completed} of {progress.required} required complete</p>
       </div>

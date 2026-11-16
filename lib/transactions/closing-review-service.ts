@@ -18,7 +18,8 @@ import {
   transactionWriteReplay, visibleTo, type ServiceResult, type TransactionContext,
 } from "./service.ts";
 import {
-  canReviewListingClosings, closingReviewMutationSchema, closingReviewStatus, isActualClosingDate, type BrokerReviewQueue, type BrokerReviewQueueItem, type ClosingReview,
+  CLOSING_REVIEW_SIDES, canReviewTransactionClosings, closingReviewMutationSchema, closingReviewStatus, isActualClosingDate, isClosingReviewSide,
+  type BrokerReviewQueue, type BrokerReviewQueueItem, type ClosingReview,
 } from "./closing-review-domain.ts";
 
 const ACTION = "closing_review";
@@ -55,7 +56,7 @@ function displayName(profile: { display: string | null; first: string | null; la
 
 /** A workspace read rechecks the authorization and parent revision after this dependent read. */
 export async function readClosingReview(ctx: TransactionContext, row: TransactionRow): Promise<ClosingReview | undefined> {
-  if (!row.closingReviewRequired || row.side !== "listing") return undefined;
+  if (!row.closingReviewRequired || !isClosingReviewSide(row.side)) return undefined;
   const rounds = await readRounds(ctx, row.id, 50);
   const people = [...new Set(rounds.flatMap(round => [round.submittedByUserId, ...(round.decidedByUserId ? [round.decidedByUserId] : [])]))];
   const profiles = people.length ? await ctx.db.select({ id: professionalProfiles.userId, display: professionalProfiles.preferredDisplayName, first: professionalProfiles.legalFirstName, last: professionalProfiles.legalLastName }).from(professionalProfiles).where(inArray(professionalProfiles.userId, people)) : [];
@@ -67,7 +68,7 @@ export async function readClosingReview(ctx: TransactionContext, row: Transactio
     required: true,
     status,
     canSubmit: canAct && (status === "not_submitted" || status === "returned" || status === "needs_resubmission"),
-    canDecide: canAct && canReviewListingClosings(ctx.actor.role) && status === "pending",
+    canDecide: canAct && canReviewTransactionClosings(ctx.actor.role) && status === "pending",
     rounds: rounds.map(round => ({
       id: round.id,
       submittedAt: round.submittedAt.toISOString(),
@@ -100,7 +101,7 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
     return { ok: false, reason: "invalid_closing_review" };
   }
   const d = parsed.data;
-  if (ctx.actor.role === "member" || d.action !== "submit" && !canReviewListingClosings(ctx.actor.role)) return { ok: false, reason: "forbidden" };
+  if (ctx.actor.role === "member" || d.action !== "submit" && !canReviewTransactionClosings(ctx.actor.role)) return { ok: false, reason: "forbidden" };
   if (d.action !== "return" && !isActualClosingDate(d.actualClosingDate, now)) return { ok: false, reason: "invalid_actual_closing_date" };
 
   const hash = createPayloadHash({ id, ...d });
@@ -116,7 +117,7 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
   if (!loaded.ok) return loaded;
   const row = loaded.value;
   if (!canWrite(ctx.actor, row)) return { ok: false, reason: "forbidden" };
-  if (!row.closingReviewRequired || row.side !== "listing" || row.stage !== "closing_prep") return { ok: false, reason: "closing_review_not_available" };
+  if (!row.closingReviewRequired || !isClosingReviewSide(row.side) || row.stage !== "closing_prep") return { ok: false, reason: "closing_review_not_available" };
   if (!revisionMatches(row.updatedAt, d.expectedUpdatedAt)) return { ok: false, reason: "conflict" };
 
   const [latest] = await readRounds(ctx, id, 1);
@@ -136,7 +137,7 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
 
   const revision = nextTransactionRevision(row, now);
   const reviewId = d.action === "submit" ? randomUUID() : d.reviewId;
-  const fileGuard = and(transactionRevisionGuard(ctx, row, d.expectedUpdatedAt), eq(transactions.side, "listing"), eq(transactions.closingReviewRequired, true));
+  const fileGuard = and(transactionRevisionGuard(ctx, row, d.expectedUpdatedAt), eq(transactions.side, row.side), eq(transactions.closingReviewRequired, true));
   const currentRound = and(eq(transactionClosingReviews.transactionId, id), eq(transactionClosingReviews.fileRevision, row.updatedAt));
   const currentPending = and(currentRound, eq(transactionClosingReviews.status, "pending"), validSubmissionGuard());
   const decisionGuard = d.action === "submit" ? undefined : and(
@@ -205,10 +206,11 @@ const queueName = {
   display: professionalProfiles.preferredDisplayName, first: professionalProfiles.legalFirstName, last: professionalProfiles.legalLastName,
 };
 
-/** Brokers and admins see listing reviews. The reopen queue stays admin-only. Own file actions omit private comments. */
+/** Brokers and admins see Buyer and Listing reviews. The reopen queue stays admin-only. Own file actions omit private comments. */
 export async function getBrokerReviewQueue(ctx: TransactionContext): Promise<BrokerReviewQueue> {
   if (ctx.actor.role === "member") return { items: [], mine: [] };
   const scope = and(visibleTo(ctx.actor), transactionActorGuard(ctx.actor));
+  const closingScope = and(scope, inArray(transactions.side, CLOSING_REVIEW_SIDES), eq(transactions.closingReviewRequired, true));
   const latest = ctx.db.select({
     status: transactionClosingReviews.status, fileRevision: transactionClosingReviews.fileRevision, actualClosingDate: transactionClosingReviews.actualClosingDate,
     acknowledgementVersion: transactionClosingReviews.acknowledgementVersion, acknowledgedAt: transactionClosingReviews.acknowledgedAt,
@@ -216,12 +218,12 @@ export async function getBrokerReviewQueue(ctx: TransactionContext): Promise<Bro
     .from(transactionClosingReviews).where(eq(transactionClosingReviews.transactionId, transactions.id))
     .orderBy(desc(transactionClosingReviews.fileRevision)).limit(1).as("latest_closing_review");
   const [closing, reopen, mine] = await Promise.all([
-    canReviewListingClosings(ctx.actor.role) ? ctx.db.select({ ...queueFile, ...queueName, id: transactionClosingReviews.id, submittedAt: transactionClosingReviews.submittedAt })
+    canReviewTransactionClosings(ctx.actor.role) ? ctx.db.select({ ...queueFile, ...queueName, side: transactions.side, id: transactionClosingReviews.id, submittedAt: transactionClosingReviews.submittedAt })
       .from(transactionClosingReviews).innerJoin(transactions, eq(transactions.id, transactionClosingReviews.transactionId))
       .leftJoin(professionalProfiles, eq(professionalProfiles.userId, transactions.agentUserId))
-      .where(and(scope, eq(transactions.side, "listing"), eq(transactions.closingReviewRequired, true), eq(transactions.stage, "closing_prep"), eq(transactionClosingReviews.status, "pending"), eq(transactionClosingReviews.fileRevision, transactions.updatedAt), validSubmissionGuard()))
+      .where(and(closingScope, eq(transactions.stage, "closing_prep"), eq(transactionClosingReviews.status, "pending"), eq(transactionClosingReviews.fileRevision, transactions.updatedAt), validSubmissionGuard()))
       .orderBy(asc(transactionClosingReviews.submittedAt), asc(transactionClosingReviews.id)).limit(QUEUE_LIMIT) : [],
-    ctx.actor.role === "admin" ? ctx.db.select({ ...queueFile, ...queueName, id: transactionReopenRequests.id, submittedAt: transactionReopenRequests.createdAt })
+    ctx.actor.role === "admin" ? ctx.db.select({ ...queueFile, ...queueName, side: transactions.side, id: transactionReopenRequests.id, submittedAt: transactionReopenRequests.createdAt })
       .from(transactionReopenRequests).innerJoin(transactions, eq(transactions.id, transactionReopenRequests.transactionId))
       .leftJoin(professionalProfiles, eq(professionalProfiles.userId, transactions.agentUserId))
       .where(and(scope, eq(transactions.stage, "closed"), eq(transactionReopenRequests.status, "pending")))
@@ -229,14 +231,14 @@ export async function getBrokerReviewQueue(ctx: TransactionContext): Promise<Bro
     ctx.db.select({
       ...queueFile, stage: transactions.stage, updatedAt: transactions.updatedAt, status: latest.status, fileRevision: latest.fileRevision, actualClosingDate: latest.actualClosingDate,
       acknowledgementVersion: latest.acknowledgementVersion, acknowledgedAt: latest.acknowledgedAt,
-    }).from(transactions).innerJoinLateral(latest, sql`true`).where(and(scope, eq(transactions.agentUserId, ctx.actor.userId), eq(transactions.side, "listing"), eq(transactions.closingReviewRequired, true), inArray(transactions.stage, [...ACTIVE_STAGES])))
+    }).from(transactions).innerJoinLateral(latest, sql`true`).where(and(closingScope, eq(transactions.agentUserId, ctx.actor.userId), inArray(transactions.stage, [...ACTIVE_STAGES])))
       .orderBy(desc(transactions.updatedAt), asc(transactions.id)).limit(QUEUE_LIMIT),
   ]);
   const items: BrokerReviewQueueItem[] = [
     ...closing.map(row => ({ ...row, kind: "closing" as const })),
     ...reopen.map(row => ({ ...row, kind: "reopen" as const })),
   ].sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime() || a.id.localeCompare(b.id)).slice(0, QUEUE_LIMIT)
-    .map(row => ({ id: row.id, kind: row.kind, transactionId: row.transactionId, address: queueAddress(row), agentName: displayName(row, "Assigned agent"), submittedAt: row.submittedAt.toISOString() }));
+    .map(row => ({ id: row.id, kind: row.kind, transactionId: row.transactionId, side: row.side, address: queueAddress(row), agentName: displayName(row, "Assigned agent"), submittedAt: row.submittedAt.toISOString() }));
   return {
     items,
     mine: mine.flatMap(row => {

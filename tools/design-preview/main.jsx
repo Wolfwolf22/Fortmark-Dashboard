@@ -28,7 +28,7 @@ import ShowingToursPage from "@/app/(app)/showing-tours/page";
 import CalendarPage from "@/app/(app)/calendar/page";
 import { PREVIEW_WRITE_EVENT } from "./read-only.mjs";
 import { sampleImportCsv } from "./import-merge-fixtures.mjs";
-import { BROKER_REVIEW_PATH, listingReviewPilot, LISTING_REVIEW_PILOT, SAMPLE_LISTING_REVIEW_PATH, SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { BROKER_REVIEW_PATH, closingReviewPilot, closingReviewPilots, SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence, startsAtBrokerReview } from "./listing-review-fixture.mjs";
 import { setPreviewReviewRole } from "./sample-session.mjs";
 
 const initialReviewRole = startsAtBrokerReview() ? "broker" : "agent";
@@ -72,7 +72,7 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
   const transactionsRoute = route === "/transactions" || route.startsWith("/transactions/");
   const scenario = new URLSearchParams(window.location.search).get("scenario") || "records";
   const interactive = scenario === "interactive";
-  const pilot = listingReviewPilot();
+  const pilot = closingReviewPilot();
   const [writeBlocked, setWriteBlocked] = React.useState(false);
   React.useEffect(() => {
     const blocked = () => setWriteBlocked(true);
@@ -89,8 +89,8 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
       {route === "/showing-tours" && <PreviewLink href="/showing-tours?tour=86000000-0000-4000-8000-000000000001" className="font-semibold text-foreground underline underline-offset-4">Saturday buyer tour</PreviewLink>}
       {route === "/contacts" && <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(sampleImportCsv)}`} download="fortmark-synthetic-contacts.csv" className="font-semibold text-foreground underline underline-offset-4">Sample CSV</a>}
       {interactive && <button type="button" className="font-semibold text-foreground underline underline-offset-4" onClick={() => window.location.reload()}>Reset samples</button>}
-      {transactionsRoute && interactive && !pilot && <a href={`/preview?view=${encodeURIComponent(SAMPLE_LISTING_REVIEW_PATH)}&scenario=interactive&pilot=${LISTING_REVIEW_PILOT}`} className="font-semibold text-foreground underline underline-offset-4">Listing review pilot</a>}
-      {pilot && <PreviewLink href={SAMPLE_LISTING_REVIEW_PATH} className="font-semibold text-foreground underline underline-offset-4">Pilot transaction</PreviewLink>}
+      {transactionsRoute && interactive && !pilot && closingReviewPilots.map(example => <a key={example.key} href={`/preview?view=${encodeURIComponent(example.path)}&scenario=interactive&pilot=${example.key}`} className="font-semibold text-foreground underline underline-offset-4">{example.label} review pilot</a>)}
+      {pilot && <PreviewLink href={pilot.path} className="font-semibold text-foreground underline underline-offset-4">Pilot transaction</PreviewLink>}
       {pilot && <Button type="button" size="sm" variant="outline" onClick={() => {
         if (reviewRole !== "admin") onReviewRoleChange("broker");
         router.push(BROKER_REVIEW_PATH);
@@ -145,7 +145,7 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
 }
 function Preview() {
   const [reviewRole, setReviewRole] = React.useState(initialReviewRole);
-  const pilot = listingReviewPilot();
+  const pilot = closingReviewPilot();
   const role = pilot ? { agent: "Agent", broker: "Broker", admin: "Admin" }[reviewRole] : "Admin";
   const name = pilot ? `Sample ${role}` : "Sample Agent";
   const user = { name, email: null, imageUrl: null, role };

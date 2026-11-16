@@ -1,6 +1,6 @@
 // One ephemeral transaction book shared by the real board/file adapters,
 // Home metrics and contact links. Every mutation stays in synthetic memory.
-import { sampleTransactionBundles, sampleListingReviewBundle, previewTransactionId, previewTransactionPublicId } from "./transaction-fixtures.mjs";
+import { sampleTransactionBundles, sampleReviewBundles, previewTransactionId, previewTransactionPublicId } from "./transaction-fixtures.mjs";
 import { toTransaction } from "../../lib/transactions/projection.ts";
 import { createTransactionSchema, stageChangeSchema, initialDeadlines } from "../../lib/transactions/validation.ts";
 import { transactionDetailsSchema, updateTransactionWorkspaceSchema, transactionDeadlineMutationSchema } from "../../lib/transactions/workspace-domain.ts";
@@ -9,24 +9,39 @@ import { calendarDayKey, transactionDeadlineState } from "../../lib/transactions
 import { DEFAULT_TRANSACTION_CHECKLIST, TRANSACTION_CHECKLIST_VERSION, GC_CHECKLIST_TEMPLATE_VERSION, transactionChecklistMutationSchema, checklistProgress, checklistBlockers, checklistMissingStages, checklistAutomaticStage } from "../../lib/transactions/checklist-domain.ts";
 import { transactionWorkflowMutationSchema, EMPTY_LISTING_PLAN, isListingSide } from "../../lib/transactions/workflow-domain.ts";
 import { closeAcknowledgementSchema, CLOSE_ACKNOWLEDGEMENT_VERSION } from "../../lib/transactions/close-acknowledgement.ts";
-import { canReviewListingClosings, closingReviewMutationSchema, closingReviewStatus, isActualClosingDate } from "../../lib/transactions/closing-review-domain.ts";
+import { canReviewTransactionClosings, closingReviewMutationSchema, closingReviewStatus, isActualClosingDate, isClosingReviewSide } from "../../lib/transactions/closing-review-domain.ts";
 import { canonicalTourFingerprint } from "../../lib/showings/tour-domain.ts";
 import { SAMPLE_ACTOR, getPreviewScenario, interactiveSamples, readSampleContact, readSampleTransactionIds, replaceSampleTransactionIds, appendSampleTimeline, nextSampleRevision } from "./sample-session.mjs";
 import { previewRecordId, previewPublicRecordId } from "./import-merge-fixtures.mjs";
 import { contactAgents } from "./contact-fixtures.mjs";
 import { announceReadOnly } from "./read-only.mjs";
 import { previewAttachmentDefault, projectPreviewVendors } from "./transaction-operations.mjs";
-import { listingReviewPilot, SAMPLE_BROKER_ID, SAMPLE_LISTING_REVIEW_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
-import { previewPublishedListingChecklist } from "./listing-checklist-template.mjs";
+import { closingReviewPilot, closingReviewPilots, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
+import { currentPreviewChecklistTemplate } from "./checklist-template.mjs";
 
-const copy = value => structuredClone(value), records = new Map([...sampleTransactionBundles, sampleListingReviewBundle].map(bundle => [bundle.row.id, copy(bundle)])), receipts = new Map(), homeEvents = new Set(), remoteReads = new Set();
+const copy = value => structuredClone(value), records = new Map([...sampleTransactionBundles, ...sampleReviewBundles].map(bundle => [bundle.row.id, copy(bundle)])), receipts = new Map(), homeEvents = new Set(), remoteReads = new Set();
+const pilotFileIds = new Set(closingReviewPilots.map(pilot => pilot.id));
 let chain = Promise.resolve(), failedOnce = false;
 const serialized = work => { const value = chain.then(work, work); chain = value.catch(() => {}); return value; };
 export class PreviewTransactionError extends Error { constructor(code, status = 400) { super(code); this.code = code; this.status = status; } }
 const fail = (code, status = 400) => { throw new PreviewTransactionError(code, status); };
 const privileged = () => ["admin", "broker", "transaction_coordinator"].includes(SAMPLE_ACTOR.role);
 const visible = (bundle,includeDeleted=false) => (!bundle.row.deletedAt||includeDeleted) && bundle.row.brokerageKey === SAMPLE_ACTOR.brokerageKey && (privileged() || bundle.row.agentUserId === SAMPLE_ACTOR.userId);
-const all = () => (interactiveSamples() ? [...records.values()].filter(bundle => bundle.row.id !== SAMPLE_LISTING_REVIEW_ID || listingReviewPilot()) : sampleTransactionBundles).map(bundle => getPreviewScenario() === "conflict" && remoteReads.has(bundle.row.id) ? { ...copy(bundle), row: { ...bundle.row, notes: "The sample file was revised by another editor. Review this newer version before applying your kept draft.", updatedAt: new Date(Date.parse(bundle.row.updatedAt) + 60000).toISOString() } } : bundle);
+function all() {
+  if (interactiveSamples()) {
+    const pilotFileId = closingReviewPilot()?.id;
+    return [...records.values()].filter(({ row }) => !pilotFileIds.has(row.id) || row.id === pilotFileId);
+  }
+  if (getPreviewScenario() !== "conflict") return sampleTransactionBundles;
+  return sampleTransactionBundles.map(bundle => remoteReads.has(bundle.row.id) ? {
+    ...copy(bundle),
+    row: {
+      ...bundle.row,
+      notes: "The sample file was revised by another editor. Review this newer version before applying your kept draft.",
+      updatedAt: new Date(Date.parse(bundle.row.updatedAt) + 60000).toISOString(),
+    },
+  } : bundle);
+}
 function load(id, includeDeleted=false) { const bundle = all().find(item => item.row.id === previewTransactionId(id)); if (!bundle || !visible(bundle,includeDeleted)) fail("not_found", 404); return copy(bundle); }
 function writable(bundle, terminal = true, receipt = false, includeDeleted=false) { if (SAMPLE_ACTOR.role === "member") fail("forbidden", 403); if (!receipt && bundle.row.side === "gc") fail("gc_not_configured",409); if (!visible(bundle,includeDeleted)) fail("not_found", 404); if (terminal && isTerminalStage(bundle.row.stage)) fail("invalid_transition", 409); }
 function writeMode(id) {
@@ -62,7 +77,7 @@ function projectWorkflow(bundle){
  reopenRequests:requests.slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||a.id.localeCompare(b.id)).map(r=>({id:r.id,reason:r.reason,status:r.status,decisionReason:r.decisionReason,previousClosedDate:r.previousClosedDate,createdAt:r.createdAt,updatedAt:r.updatedAt,canDecide:writableFile&&row.stage==="closed"&&SAMPLE_ACTOR.role==="admin"&&r.status==="pending"})),
  canArchive:writableFile&&["closed","cancelled","fell_through"].includes(row.stage),canRestore:SAMPLE_ACTOR.role!=="member"&&Boolean(row.deletedAt),canRequestReopen:writableFile&&row.stage==="closed"&&!requests.some(r=>r.status==="pending"),canManageHelp:active&&SAMPLE_ACTOR.role==="admin"};
 }
-const reviewRequired = row => row.side === "listing" && row.closingReviewRequired === true;
+const reviewRequired = row => isClosingReviewSide(row.side) && row.closingReviewRequired === true;
 const currentReviewStatus = bundle => closingReviewStatus(bundle.closingReviewRounds?.[0], bundle.row.stage, bundle.row.updatedAt);
 const checklistWithActiveFiles = bundle => bundle.checklist.map(item => ({ ...item, attachments: (item.attachments || []).filter(file => !file.removedAt) }));
 
@@ -80,7 +95,7 @@ function projectClosingReview(bundle) {
     required: true,
     status,
     canSubmit: active && SAMPLE_ACTOR.role !== "member" && status !== "pending" && status !== "approved",
-    canDecide: active && canReviewListingClosings(SAMPLE_ACTOR.role) && status === "pending",
+    canDecide: active && canReviewTransactionClosings(SAMPLE_ACTOR.role) && status === "pending",
     rounds: (bundle.closingReviewRounds || []).slice(0, 50).map(({ fileRevision, ...round }) => round),
   };
 }
@@ -99,15 +114,15 @@ export function readPreviewBrokerReviewQueue() {
         ["pending", "returned", "needs_resubmission"].includes(status)) {
       mine.push({ ...location, status, updatedAt: row.updatedAt });
     }
-    if (!canReviewListingClosings(SAMPLE_ACTOR.role)) continue;
+    if (!canReviewTransactionClosings(SAMPLE_ACTOR.role)) continue;
     const agentName = previewAgentName(row.agentUserId);
     if (status === "pending") {
       const { id, submittedAt } = bundle.closingReviewRounds[0];
-      items.push({ ...location, id, kind: "closing", agentName, submittedAt });
+      items.push({ ...location, id, kind: "closing", side: row.side, agentName, submittedAt });
     }
     if (row.stage === "closed" && SAMPLE_ACTOR.role === "admin") {
       for (const request of bundle.reopenRequests || []) {
-        if (request.status === "pending") items.push({ ...location, id: request.id, kind: "reopen", agentName, submittedAt: request.createdAt });
+        if (request.status === "pending") items.push({ ...location, id: request.id, kind: "reopen", side: row.side, agentName, submittedAt: request.createdAt });
       }
     }
   }
@@ -152,7 +167,7 @@ export function mutatePreviewClosingReview(id, input, now = new Date()) {
   const value = parsed.data;
   const action = `${value.action}_closing_review`;
   const actorId = SAMPLE_ACTOR.userId;
-  if (SAMPLE_ACTOR.role === "member" || value.action !== "submit" && !canReviewListingClosings(SAMPLE_ACTOR.role)) fail("forbidden", 403);
+  if (SAMPLE_ACTOR.role === "member" || value.action !== "submit" && !canReviewTransactionClosings(SAMPLE_ACTOR.role)) fail("forbidden", 403);
   if (value.action !== "return" && !isActualClosingDate(value.actualClosingDate, now)) fail("invalid_actual_closing_date");
   return serialized(async () => {
     const started = await begin(id, value, action);
@@ -267,7 +282,9 @@ export function createPreviewTransaction(input, now = new Date()) {
   writeMode(); const normalized = { ...input, ...(input?.contactId && readSampleContact(input.contactId) ? { contactId: previewPublicRecordId(readSampleContact(input.contactId).id) } : {}) }, value = parse(createTransactionSchema, normalized); if (!value.requestId) fail("invalid_transaction");
   return serialized(async () => { const started = await begin(null, value, "create"); if (started.repeated) return project(started.repeated, now); if (SAMPLE_ACTOR.role === "member") fail("forbidden", 403);
     const isGc = value.side === "gc", contact = value.contactId ? readSampleContact(value.contactId) : null; if (value.contactId && (!contact || contact.recordSource !== "db" || !isGc || SAMPLE_ACTOR.role !== "admin" && contact.assignedAgentId !== SAMPLE_ACTOR.userId)) fail("invalid_contact");
-    const agentUserId = isGc ? SAMPLE_ACTOR.userId : privileged() && value.agentUserId || (contact && SAMPLE_ACTOR.role === "admin" ? contact.assignedAgentId : SAMPLE_ACTOR.userId); if (!(listingReviewPilot() && agentUserId === SAMPLE_BROKER_ID) && !contactAgents.some(agent => agent.id === agentUserId)) fail("invalid_assignee");
+    const agentUserId = isGc ? SAMPLE_ACTOR.userId : privileged() && value.agentUserId || (contact && SAMPLE_ACTOR.role === "admin" ? contact.assignedAgentId : SAMPLE_ACTOR.userId);
+    const pilotReviewer = closingReviewPilot() && [SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID].includes(agentUserId);
+    if (!pilotReviewer && !contactAgents.some(agent => agent.id === agentUserId)) fail("invalid_assignee");
     if (contact && agentUserId !== contact.assignedAgentId && SAMPLE_ACTOR.role !== "admin") fail("invalid_contact");
     const enteredDeadlines = isGc ? [] : initialDeadlines(value), closing = enteredDeadlines.filter(deadline => deadline.kind === "closing");
     if (closing.length > 1 || value.closingDate && closing.some(deadline => deadline.dueDate !== value.closingDate)) fail("closing_deadline_conflict", 409);
@@ -275,8 +292,9 @@ export function createPreviewTransaction(input, now = new Date()) {
     if(!isGc&&!isListingSide(value.side)&&(value.listingGoLiveDate||value.listingExpirationDate)||value.listingGoLiveDate&&value.listingExpirationDate&&value.listingExpirationDate<value.listingGoLiveDate)fail("invalid_transaction");
     row.deletedAt=null;row.deletedReason=null;row.listingPlan={...EMPTY_LISTING_PLAN,goLiveDate:value.listingGoLiveDate||null,expirationDate:value.listingExpirationDate||null,status:value.listingGoLiveDate?"active":"draft"};
     row.stage = value.contractExecutionDate ? "under_contract" : "opportunity";
-    const template = value.side === "listing" ? previewPublishedListingChecklist() : undefined;
-    row.checklistTemplateVersion = template ? `listing-v${template.version}` : isGc ? GC_CHECKLIST_TEMPLATE_VERSION : TRANSACTION_CHECKLIST_VERSION;
+    const configuredTemplate = currentPreviewChecklistTemplate(value.side);
+    const template = configuredTemplate?.version ? configuredTemplate : undefined;
+    row.checklistTemplateVersion = template ? `${value.side}-v${template.version}` : isGc ? GC_CHECKLIST_TEMPLATE_VERSION : TRANSACTION_CHECKLIST_VERSION;
     row.closingReviewRequired = template?.requiresBrokerReview ?? false;
     row.closingDate = value.closingDate || closing[0]?.dueDate || null;
     const role = isGc ? "other" : value.side === "listing" ? "seller" : value.side === "landlord" ? "landlord" : value.side === "tenant" ? "tenant" : "buyer";

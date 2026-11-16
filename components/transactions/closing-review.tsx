@@ -34,7 +34,7 @@ const statusText = {
 const actionCopy = {
   submit: { title: "Submit for broker review", description: "Enter the actual closing date and acknowledge the file for your broker to review.", label: "Send to broker" },
   return: { title: "Send back to agent", description: "The agent will see your reason and can resubmit after addressing it.", label: "Send back" },
-  approve: { title: "Accept and close Listing file", description: "Confirm the date the agent entered after reviewing the file and its supporting documents. Accepting closes the transaction and updates Home.", label: "Accept and close" },
+  approve: { title: "Accept and close", description: "Confirm the date the agent entered after reviewing the file and its supporting documents. Accepting closes the transaction and updates Home.", label: "Accept and close" },
 };
 
 function ReviewRound({ round, superseded }: { round: ClosingReviewRound; superseded: boolean }) {
@@ -90,6 +90,9 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
   const canDecide = !actionsDisabled && review.canDecide;
   const stale = Boolean(proposal && proposal.updatedAt !== workspace.updatedAt);
   const copy = proposal ? actionCopy[proposal.action] : null;
+  const dialogTitle = proposal?.action === "approve" && copy
+    ? `${copy.title} ${transaction.side === "buyer" ? "Buyer" : "Listing"} file`
+    : proposal?.resubmit ? "Resubmit for broker review" : copy?.title;
   const now = new Date();
   const today = calendarDayKey(now);
   const validClosingDate = isActualClosingDate(actualClosingDate, now);
@@ -255,7 +258,7 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
             onInteractOutside={event => event.preventDefault()}
           >
             <DialogHeader>
-              <DialogTitle>{proposal.resubmit ? "Resubmit for broker review" : copy.title}</DialogTitle>
+              <DialogTitle>{dialogTitle}</DialogTitle>
               <DialogDescription>{copy.description}</DialogDescription>
             </DialogHeader>
             <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save(); }}>

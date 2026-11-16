@@ -9,7 +9,7 @@ import { attentionIsOverdue } from "@/lib/metrics/attention";
 import { getBrokerReviewQueue } from "@/lib/data/adapters/transaction-workspace";
 import { useQuery } from "@/lib/data/hooks";
 import { useSessionUser } from "@/components/layout/session-user";
-import { canReviewListingClosings } from "@/lib/transactions/closing-review-domain";
+import { canReviewTransactionClosings } from "@/lib/transactions/closing-review-domain";
 import { IconWell } from "@/components/ui/icon-well";
 
 /** A factual queue summary. An empty schedule is not a deal-health claim. */
@@ -142,7 +142,7 @@ export function HomeHero({ greetingName, roleLabel }: {
       </div>
       <aside aria-label="Needs attention summary" className="min-w-0 border-t border-border pt-4 md:border-l md:border-t-0 md:pl-7 md:pt-0">
         <AttentionSummary />
-        {role !== "Member" && <BrokerReviewSummary showQueue={canReviewListingClosings(role)} />}
+        {role !== "Member" && <BrokerReviewSummary showQueue={canReviewTransactionClosings(role)} />}
       </aside>
     </section>
   );

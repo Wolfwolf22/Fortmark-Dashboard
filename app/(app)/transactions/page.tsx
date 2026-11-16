@@ -20,7 +20,7 @@ import { SIDE_LABELS } from "@/components/transactions/txn-shared";
 import { getTransactions } from "@/lib/data/adapters/transactions";
 import { useQuery } from "@/lib/data/hooks";
 import { useUiStore } from "@/lib/stores/ui";
-import { canReviewListingClosings } from "@/lib/transactions/closing-review-domain";
+import { canReviewTransactionClosings } from "@/lib/transactions/closing-review-domain";
 import { ACTIVE_STAGES,ALL_STAGES } from "@/lib/transactions/stages";
 import { type TransactionSide,type TransactionStage,TRANSACTION_STAGE_LABELS } from "@/lib/data/types";
 let privateSearch="";
@@ -30,7 +30,7 @@ function transactionWorklistStages(worklist:Worklist):TransactionStage[]{return 
 function TransactionsPageInner(){
  const router=useRouter(),params=useSearchParams(),role=useSessionUser().role,canWrite=role!=="Member",setQuickCreate=useUiStore(state=>state.setQuickCreate);
  const requestedWorklist=params.get("worklist");
- const canReview=canReviewListingClosings(role),brokerQueue=canReview&&requestedWorklist==="broker-review";
+ const canReview=canReviewTransactionClosings(role),brokerQueue=canReview&&requestedWorklist==="broker-review";
  const side=params.get("side")&&Object.keys(SIDE_LABELS).includes(params.get("side")!)?params.get("side") as TransactionSide:"all",worklist=requestedWorklist&&Object.prototype.hasOwnProperty.call(WORKLISTS,requestedWorklist)&&(requestedWorklist!=="broker-review"||brokerQueue)?requestedWorklist as Worklist:"active",stage=ALL_STAGES.includes(params.get("stage") as TransactionStage)?params.get("stage") as TransactionStage:"all",view=params.get("view")==="board"?"board":"table",open=params.get("open");
  const [search,setSearch]=useState(()=>privateSearch),[debounced,setDebounced]=useState(()=>privateSearch);
  useEffect(()=>{privateSearch=search;const timer=window.setTimeout(()=>setDebounced(search.trim()),200);return()=>window.clearTimeout(timer);},[search]);

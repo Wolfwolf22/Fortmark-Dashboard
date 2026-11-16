@@ -92,7 +92,7 @@ try {
   check("only the owner has the pending file on Home and it stays active", (await getBrokerReviewQueue(ownerCtx)).mine[0]?.status === "pending" && !(await getBrokerReviewQueue(otherCtx)).mine.length && workspace.transaction.stage === "closing_prep" && (await transactionMetrics(ownerCtx, now)).closedThisMonthCount === 0);
   check("retry of a successful submission is idempotent", value(await mutateClosingReview(ownerCtx, transactionId, submit, now)).closingReview?.rounds.length === 1);
   check("reusing a submission ID for another payload is rejected", refusals(await mutateClosingReview(ownerCtx, transactionId, { ...submit, note: "Changed payload" }, now), "request_conflict"));
-  check("Broker and Admin can see pending closing reviews and make decisions", (await file(transactionId, brokerCtx)).closingReview?.canDecide && (await file(transactionId, adminCtx)).closingReview?.canDecide && (await getBrokerReviewQueue(brokerCtx)).items.some(item => item.id === firstId) && (await getBrokerReviewQueue(adminCtx)).items.some(item => item.id === firstId));
+  check("Broker and Admin can see pending closing reviews and make decisions", (await file(transactionId, brokerCtx)).closingReview?.canDecide && (await file(transactionId, adminCtx)).closingReview?.canDecide && (await getBrokerReviewQueue(brokerCtx)).items.some(item => item.id === firstId && item.side === "listing") && (await getBrokerReviewQueue(adminCtx)).items.some(item => item.id === firstId && item.side === "listing"));
   check("coordinators cannot see the closing review queue or decide", !(await file(transactionId, coordinatorCtx)).closingReview?.canDecide && !(await getBrokerReviewQueue(coordinatorCtx)).items.length && refusals(await mutateClosingReview(coordinatorCtx, transactionId, { ...attempt(workspace), action: "return", reviewId: firstId, reason: "Forbidden" }, now), "forbidden"));
   check("another brokerage sees no queue entries", !(await getBrokerReviewQueue(foreignBrokerCtx)).items.length);
   check("agents cannot approve", refusals(await mutateClosingReview(ownerCtx, transactionId, { ...attempt(workspace), action: "approve", actualClosingDate, reviewId: firstId }, now), "forbidden"));
@@ -158,7 +158,7 @@ try {
   check("stored history retains each review without including private notes or reasons in generic events", (await db.select().from(transactionClosingReviews)).length === 3 && !JSON.stringify(events).includes("First private submission") && !JSON.stringify(events).includes("Replace the document"));
 
   workspace = value(await mutateTransactionWorkflow(ownerCtx, transactionId, { ...attempt(workspace), action: "request_reopen", reason: "Additional corrections" }, now));
-  check("only Admin can see pending reopen requests in the review queue", (await getBrokerReviewQueue(adminCtx)).items.some(item => item.kind === "reopen" && item.transactionId === transactionId) && !(await getBrokerReviewQueue(brokerCtx)).items.some(item => item.kind === "reopen"));
+  check("only Admin can see pending reopen requests in the review queue", (await getBrokerReviewQueue(adminCtx)).items.some(item => item.kind === "reopen" && item.transactionId === transactionId && item.side === "listing") && !(await getBrokerReviewQueue(brokerCtx)).items.some(item => item.kind === "reopen"));
   const request = workspace.workflow!.reopenRequests[0];
   const reopenDecision = { ...attempt(workspace), action: "decide_reopen", recordId: request.id, expectedRecordUpdatedAt: request.updatedAt, approved: true, reason: "Return to active" };
   check("Broker cannot approve an Admin-only reopen", refusals(await mutateTransactionWorkflow(brokerCtx, transactionId, reopenDecision, now), "forbidden"));
@@ -179,7 +179,51 @@ try {
   check("Admin can also accept and close a valid resubmission", value(await mutateClosingReview(adminCtx, transactionId, { ...attempt(afterLegacy), action: "approve", actualClosingDate, reviewId: afterLegacy.closingReview!.rounds[0].id }, approvedAt)).transaction.stage === "closed");
   const legacy = await completeAll(await createListing());
   check("a legacy listing with the starter checklist still closes normally", (await close(legacy)).ok);
-  console.log(`${checks}/${checks} listing closing review checks passed (isolated PostgreSQL)`);
+  const buyerRecord = value(await createTransaction(ownerCtx, {
+    requestId: randomUUID(), transactionType: "residential_sale", side: "buyer", addressLine1: "101 Synthetic Buyer Avenue", city: "Test", closingDate: scheduledDate,
+  }, now));
+  let buyerFile = await file(buyerRecord.id);
+  check("new Buyer receives a Buyer template with broker review enrolled by the database", buyerFile.checklist.templateVersion === "buyer-v1" && buyerFile.closingReview?.required && buyerFile.closingReview.status === "not_submitted");
+  for (const item of buyerFile.checklist.items) {
+    if (!item.attachmentRequired) continue;
+    await db.insert(transactionChecklistAttachments).values({
+      ...evidence, id: randomUUID(), transactionId: buyerRecord.id, checklistItemId: item.id,
+      storagePath: `synthetic/test-broker-review/buyer/${item.id}.pdf`,
+    });
+  }
+  buyerFile = await completeAll(buyerFile);
+  check("only the shared broker-review route can close an enrolled Buyer", buyerFile.closingReview?.canSubmit && refusals(await close(buyerFile), "closing_review_required"));
+  buyerFile = value(await mutateClosingReview(ownerCtx, buyerRecord.id, {
+    ...attempt(buyerFile), action: "submit", actualClosingDate: firstClosingDate, closeAcknowledgement: ack,
+  }, now));
+  const firstBuyerReview = buyerFile.closingReview!.rounds[0];
+  check("Buyer enters the broker queue and owner follow-up after acknowledgment", buyerFile.closingReview?.status === "pending"
+    && (await getBrokerReviewQueue(brokerCtx)).items.some(item => item.side === "buyer" && item.kind === "closing" && item.id === firstBuyerReview.id)
+    && (await getBrokerReviewQueue(ownerCtx)).mine.some(item => item.transactionId === buyerRecord.id && item.status === "pending")
+    && !(await getBrokerReviewQueue(otherCtx)).mine.some(item => item.transactionId === buyerRecord.id)
+    && !(await getBrokerReviewQueue(foreignBrokerCtx)).items.some(item => item.transactionId === buyerRecord.id));
+  const buyerAccept = { ...attempt(buyerFile), action: "approve", actualClosingDate: firstClosingDate, reviewId: firstBuyerReview.id };
+  check("coordinator cannot approve a Buyer submission", refusals(await mutateClosingReview(coordinatorCtx, buyerRecord.id, buyerAccept, now), "forbidden"));
+  const buyerReturnReason = "Please confirm the date on the final closing document.";
+  buyerFile = value(await mutateClosingReview(brokerCtx, buyerRecord.id, {
+    ...attempt(buyerFile), action: "return", reviewId: firstBuyerReview.id, reason: buyerReturnReason,
+  }, now));
+  check("Buyer return retains feedback and moves the item back to the owner", buyerFile.closingReview?.status === "returned" && buyerFile.closingReview.rounds[0].reason === buyerReturnReason
+    && (await getBrokerReviewQueue(ownerCtx)).mine.some(item => item.transactionId === buyerRecord.id && item.status === "returned")
+    && !(await getBrokerReviewQueue(brokerCtx)).items.some(item => item.transactionId === buyerRecord.id));
+  buyerFile = value(await mutateClosingReview(ownerCtx, buyerRecord.id, {
+    ...attempt(buyerFile), action: "submit", actualClosingDate, closeAcknowledgement: ack,
+  }, now));
+  const buyerReview = buyerFile.closingReview!.rounds[0];
+  const decideBuyer = { ...attempt(buyerFile), action: "approve", actualClosingDate, reviewId: buyerReview.id };
+  check("Buyer approval rejects the prior round's actual date", refusals(await mutateClosingReview(brokerCtx, buyerRecord.id, { ...decideBuyer, actualClosingDate: firstClosingDate }, now), "actual_closing_date_changed"));
+  buyerFile = value(await mutateClosingReview(brokerCtx, buyerRecord.id, decideBuyer, approvedAt));
+  check("broker approval closes the Buyer with the confirmed actual date and retains both rounds",
+    buyerFile.transaction.stage === "closed" && buyerFile.transaction.closeDate?.startsWith(actualClosingDate) && buyerFile.details.closingDate === scheduledDate
+    && buyerFile.closingReview?.rounds[0].status === "approved" && buyerFile.closingReview.rounds[1].id === firstBuyerReview.id
+    && !(await getBrokerReviewQueue(brokerCtx)).items.some(item => item.transactionId === buyerRecord.id)
+    && !(await getBrokerReviewQueue(ownerCtx)).mine.some(item => item.transactionId === buyerRecord.id));
+  console.log(`${checks}/${checks} Listing and Buyer closing review checks passed (isolated PostgreSQL)`);
 } finally {
   await pg.close();
 }

@@ -1,6 +1,6 @@
 import React, { createContext, forwardRef, useContext, useEffect, useSyncExternalStore } from "react";
 import { previewRouteParts } from "./route-parts.mjs";
-import { listingReviewPilot, LISTING_REVIEW_PILOT, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { closingReviewPilot, startsAtBrokerReview } from "./listing-review-fixture.mjs";
 
 const NavigationContext = createContext(null);
 export function PreviewNavigation({ children }) {
@@ -33,7 +33,7 @@ export function PreviewNavigation({ children }) {
   const navigate = (href, replace = false) => {
     const url = new URL(window.location.href);
     const scenario = url.searchParams.get("scenario");
-    const pilot = listingReviewPilot(url.searchParams);
+    const pilot = closingReviewPilot(url.searchParams);
     const startAtBroker = startsAtBrokerReview(url.searchParams);
     const target = previewRouteParts(href);
     const sameSection = parts.pathname === target.pathname;
@@ -41,7 +41,7 @@ export function PreviewNavigation({ children }) {
     url.hash = target.hash;
     url.searchParams.set("view", target.route);
     if (scenario && (sameSection || scenario === "interactive")) url.searchParams.set("scenario", scenario);
-    if (pilot) url.searchParams.set("pilot", LISTING_REVIEW_PILOT);
+    if (pilot) url.searchParams.set("pilot", pilot.key);
     if (startAtBroker) url.searchParams.set("start", "broker");
     window.history[replace ? "replaceState" : "pushState"]({}, "", url);
     window.dispatchEvent(new PopStateEvent("popstate"));
@@ -67,8 +67,9 @@ export const Link = forwardRef(function Link({ href = "/", children, onClick, pr
   const navigation = useContext(NavigationContext);
   const path = typeof href === "string" ? href : href.pathname || "/";
   const interactive = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("scenario") === "interactive";
+  const pilot = closingReviewPilot();
   const target = previewRouteParts(path);
-  return <a {...props} ref={ref} href={`/?view=${encodeURIComponent(target.route)}${interactive ? "&scenario=interactive" : ""}${listingReviewPilot() ? "&pilot=listing-review" : ""}${startsAtBrokerReview() ? "&start=broker" : ""}${target.hash}`} onClick={(event) => {
+  return <a {...props} ref={ref} href={`/?view=${encodeURIComponent(target.route)}${interactive ? "&scenario=interactive" : ""}${pilot ? `&pilot=${pilot.key}` : ""}${startsAtBrokerReview() ? "&start=broker" : ""}${target.hash}`} onClick={(event) => {
     onClick?.(event);
     if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) {
       event.preventDefault();

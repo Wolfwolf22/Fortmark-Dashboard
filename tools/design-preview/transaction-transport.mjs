@@ -5,7 +5,7 @@ import { transactionOperationsTransport } from "./transaction-operations-transpo
 import { vendorDetailTransport } from "./vendor-detail-transport.mjs";
 import { transactionPropertyTransport } from "./transaction-property-transport.mjs";
 import { transactionTourTransport } from "./transaction-tour-transport.mjs";
-import { readPreviewListingChecklist, publishPreviewListingChecklist } from "./listing-checklist-template.mjs";
+import { readPreviewChecklistTemplate, publishPreviewChecklistTemplate } from "./checklist-template.mjs";
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json","Cache-Control":"private, no-store" } });
 export async function transactionTransport(path, url, input, init = {}) {
   const tours=await transactionTourTransport(path,url,input,init);if(tours)return tours;
@@ -17,11 +17,11 @@ export async function transactionTransport(path, url, input, init = {}) {
   try {
     if (path === "/api/transactions/source" && method === "GET") return json({ source: "db" });
     const route = /^\/api\/transactions\/([^/]+)(?:\/(workspace|deadlines|checklist|stage|workflow|closing-review))?$/.exec(path);
-    const listingChecklist = path === "/api/transactions/setup/listing-checklist";
+    const checklistSide = /^\/api\/transactions\/setup\/(listing|buyer)-checklist$/.exec(path)?.[1];
     const brokerQueue = path === "/api/transactions/broker-review";
-    if ((listingChecklist || brokerQueue || route?.[2] === "closing-review") && url.search) return json({ error: listingChecklist ? "invalid_listing_checklist" : "invalid_closing_review" }, 400);
+    if ((checklistSide || brokerQueue || route?.[2] === "closing-review") && url.search) return json({ error: checklistSide ? `invalid_${checklistSide}_checklist` : "invalid_closing_review" }, 400);
     if (method === "GET") {
-      if (listingChecklist) return json(readPreviewListingChecklist());
+      if (checklistSide) return json(readPreviewChecklistTemplate(checklistSide));
       if (brokerQueue) return json(readPreviewBrokerReviewQueue());
       if (path === "/api/transactions") { const { filters, range } = parseTransactionFilters(key => key === "q" ? null : url.searchParams.get(key)); return json({ items: listPreviewTransactions(filters, range) }); }
       if (!route) return json({ error: "not_found" }, 404);
@@ -33,7 +33,7 @@ export async function transactionTransport(path, url, input, init = {}) {
     const raw = init.body === undefined && input instanceof Request ? await input.text() : init.body;
     if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 65536) return json({ error: "invalid_transaction" }, 400);
     let body; try { body = JSON.parse(raw); } catch { return json({ error: "invalid_transaction" }, 400); }
-    if (listingChecklist && method === "POST") return json(publishPreviewListingChecklist(body));
+    if (checklistSide && method === "POST") return json(publishPreviewChecklistTemplate(checklistSide, body));
     if (path === "/api/transactions/search" && method === "POST") { if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "invalid_transaction" }, 400); const { filters, range } = parseTransactionFilters(key => typeof body[key] === "string" ? body[key] : null); return json({ items: listPreviewTransactions(filters, range) }); }
     if (path === "/api/transactions" && method === "POST") return json({ transaction: await createPreviewTransaction(body) }, 201);
     if (!route) return json({ error: "not_found" }, 404);

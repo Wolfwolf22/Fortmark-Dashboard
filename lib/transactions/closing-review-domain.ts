@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { calendarDayKey, isValidCalendarDay } from "./calendar-days.ts";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION, closeAcknowledgementSchema } from "./close-acknowledgement.ts";
+import type { TransactionSide } from "../data/types.ts";
 import type { TransactionStage } from "./stages.ts";
 
 const note = z.string().trim().max(2000).refine(value => !value.includes("\u0000"));
@@ -18,7 +19,13 @@ export function isActualClosingDate(day: string, now = new Date()): boolean {
   return isValidCalendarDay(day) && day <= calendarDayKey(now);
 }
 
-export function canReviewListingClosings(role: string | null | undefined): boolean {
+export const CLOSING_REVIEW_SIDES = ["listing", "buyer"] as const;
+
+export function isClosingReviewSide(side: TransactionSide): side is (typeof CLOSING_REVIEW_SIDES)[number] {
+  return CLOSING_REVIEW_SIDES.some(eligibleSide => eligibleSide === side);
+}
+
+export function canReviewTransactionClosings(role: string | null | undefined): boolean {
   const normalized = role?.toLowerCase();
   return normalized === "admin" || normalized === "broker";
 }
@@ -60,6 +67,7 @@ export interface BrokerReviewQueueItem {
   id: string;
   kind: "closing" | "reopen";
   transactionId: string;
+  side: TransactionSide;
   address: string;
   agentName: string;
   submittedAt: string;

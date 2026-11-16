@@ -117,9 +117,9 @@ assert.equal((await api.getTransactionWorkspace(paused.transaction.id)).checklis
 
 const created = await api.createTransaction({ requestId: crypto.randomUUID(), address: "Sample checklist snapshot file", city: "Hollywood", clientName: "Sample review client", side: "buyer", contractPrice: 0 });
 const newFile = await api.getTransactionWorkspace(created.id); assert.equal(newFile.transaction.stage, "opportunity");
-assert.equal(newFile.checklist.templateVersion, TRANSACTION_CHECKLIST_VERSION); assert.deepEqual(newFile.checklist.progress, { completed: 0, required: 12 }); assert.equal(newFile.deadlines.length, 0);
+assert.equal(newFile.checklist.templateVersion, "buyer-v1"); assert.deepEqual(newFile.checklist.progress, { completed: 0, required: 12 }); assert.equal(newFile.deadlines.length, 0);
 assert(newFile.checklist.items.every(item => !sampleTransactionBundles.some(bundle => bundle.checklist.some(existing => existing.id === item.id))));
-assert.equal(readPreviewTransactionBundles().find(bundle => bundle.row.id === created.id).row.checklistTemplateVersion, TRANSACTION_CHECKLIST_VERSION); groups++;
+assert.equal(readPreviewTransactionBundles().find(bundle => bundle.row.id === created.id).row.checklistTemplateVersion, "buyer-v1"); groups++;
 
 const actualTransport = window.fetch, lostInput = mutation(newFile, newFile.checklist.items[0]), historyBeforeLost = newFile.history.total; let lose = true;
 window.fetch = async (input, init = {}) => { const response = await actualTransport(input, init); if (lose && init.method === "POST" && String(input).endsWith("/checklist") && response.ok) { lose = false; throw new TypeError("Synthetic lost checklist reply after commit"); } return response; };

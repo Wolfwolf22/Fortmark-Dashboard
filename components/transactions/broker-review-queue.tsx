@@ -1,22 +1,26 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import { ArrowUpRight, ClipboardCheck, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { IconWell } from "@/components/ui/icon-well";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getBrokerReviewQueue } from "@/lib/data/adapters/transaction-workspace";
 import { useSessionUser } from "@/components/layout/session-user";
 import { useQuery } from "@/lib/data/hooks";
 import { reviewTimestamp, transactionFailure } from "./workspace-state";
+import { SIDE_LABELS } from "./txn-shared";
 
 const QUEUE_ROUTE = "/transactions?worklist=broker-review";
 
 export function BrokerReviewQueue() {
+  const [side, setSide] = useState("all");
   const { data, error, loading, refetch } = useQuery(getBrokerReviewQueue);
-  const items = data?.items ?? [];
+  const items = data?.items.filter(item => side === "all" || item.side === side) ?? [];
   const isAdmin = useSessionUser().role === "Admin";
   return (
     <Card className="overflow-hidden">
@@ -25,12 +29,22 @@ export function BrokerReviewQueue() {
           <IconWell icon={ClipboardCheck} />
           <div className="min-w-0">
             <h2 className="font-semibold tracking-tight">Broker review queue</h2>
-            <p className="mt-1 text-sm text-muted-foreground">{isAdmin ? "Listing files ready for a decision and requests to reopen closed files." : "Review Listing files submitted by your brokerage’s agents."}</p>
+            <p className="mt-1 text-sm text-muted-foreground">{isAdmin ? "Buyer and Listing files ready for a decision, plus requests to reopen closed files." : "Review Buyer and Listing files submitted by your brokerage’s agents."}</p>
           </div>
         </div>
-        <Button type="button" size="icon" variant="outline" aria-label="Refresh broker review queue" disabled={loading} onClick={refetch}>
-          <RefreshCw aria-hidden />
-        </Button>
+        <div className="flex items-center gap-2">
+          <Select value={side} onValueChange={setSide}>
+            <SelectTrigger aria-label="Filter broker reviews by side" className="w-36"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All sides</SelectItem>
+              <SelectItem value="buyer">Buyer side</SelectItem>
+              <SelectItem value="listing">Listing side</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button type="button" size="icon" variant="outline" aria-label="Refresh broker review queue" disabled={loading} onClick={refetch}>
+            <RefreshCw aria-hidden />
+          </Button>
+        </div>
       </div>
       {error ? (
         <p className="p-4 text-sm text-muted-foreground sm:p-5" role="alert">{transactionFailure(error)}</p>
@@ -46,7 +60,7 @@ export function BrokerReviewQueue() {
               >
                 <div className="min-w-0">
                   <p className="break-words text-sm font-semibold">{item.address}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{item.agentName ? `${item.agentName} · ` : ""}{reviewTimestamp(item.submittedAt)}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{[SIDE_LABELS[item.side], item.agentName, reviewTimestamp(item.submittedAt)].filter(Boolean).join(" · ")}</p>
                 </div>
                 <Badge variant="outline" className="w-fit">{item.kind === "closing" ? "Closing review" : "Reopen request"}</Badge>
                 <span className="flex items-center gap-1.5 text-xs font-medium">Review file<ArrowUpRight size={14} aria-hidden /></span>
@@ -56,8 +70,9 @@ export function BrokerReviewQueue() {
         </ul>
       ) : (
         <div className="p-6 sm:p-8">
-          <p className="text-sm font-medium">No pending reviews</p>
-          <p className="mt-1 text-sm text-muted-foreground">Submitted files will appear here.</p>
+          <p className="text-sm font-medium">{side === "all" ? "No pending reviews" : "No pending reviews for this side"}</p>
+          {side === "all" ? <p className="mt-1 text-sm text-muted-foreground">Submitted files will appear here.</p>
+            : <Button type="button" variant="ghost" size="sm" className="-ml-3 mt-1" onClick={() => setSide("all")}>Show all sides</Button>}
         </div>
       )}
     </Card>

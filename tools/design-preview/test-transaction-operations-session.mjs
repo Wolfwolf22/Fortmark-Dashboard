@@ -35,7 +35,7 @@ const completion = (file, item, action = "complete") => ({ ...itemInput(file, it
 const selection = (file, role, vendor = null, status = "selected") => ({ requestId: crypto.randomUUID(), expectedUpdatedAt: file.updatedAt, role, status, vendorId: vendor?.id ?? null, expectedVendorUpdatedAt: vendor?.updatedAt ?? null, expectedSelectionUpdatedAt: file.vendors.find(item => item.role === role)?.updatedAt ?? null });
 const fields = (vendor, extra = {}) => { const { id, updatedAt, ...values } = vendor; return { ...values, ...extra }; };
 const vendorInput = (extra = {}) => ({ requestId: crypto.randomUUID(), vendor: { name: "Sample operations specialist", company: "Sample operations company", email: "operations@example.test", phone: "954-555-0108", categories: ["inspector", "mortgage"], approved: false, ...extra } });
-const makeFile = async name => { const result = await api.createTransaction({ requestId: crypto.randomUUID(), address: name, city: "Sample City", clientName: "Sample client", side: "buyer", contractPrice: 0 }); return api.getTransactionWorkspace(result.id); };
+const makeFile = async name => { const result = await api.createTransaction({ requestId: crypto.randomUUID(), address: name, city: "Sample City", clientName: "Sample client", side: "tenant", contractPrice: 0 }); return api.getTransactionWorkspace(result.id); };
 const pdfBytes = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
 const pdf = new File([pdfBytes], "../../Sample proof.exe", { type: "application/octet-stream" });
 const base = JSON.stringify(sampleTransactionBundles), actor = { ...SAMPLE_ACTOR };
