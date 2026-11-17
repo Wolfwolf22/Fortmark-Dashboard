@@ -504,6 +504,48 @@ real dialog only in Interactive samples. An uncertain save retains its frozen
 payload and request ID across closing, reopening or other New menu selections;
 checking the same save recovers its result without creating another file.
 
+### Buyer Document Center
+
+[Open the Buyer closing packet](http://127.0.0.1:4173/preview?view=%2Fdocuments%3Ftransaction%3Dsample-buyer-documents&scenario=interactive&pilot=buyer-documents&start=broker).
+The sample starts with a submitted Buyer file and the original closing statement.
+As Broker, request a replacement for that statement and enter a reason. Switch
+**Preview role** to **Mock Agent** in the same tab to review the request, use the
+sample revision, and resubmit. Switch back to **Broker**, compare the original
+and revised statements, and confirm the actual closing date to accept and close.
+
+The same sample also appears in the existing broker review queue whenever a
+submission is pending. Both statement versions and the closing review history
+are retained for this sample session. Refreshing or choosing **Reset samples**
+starts the original submission again. The PDFs and all records are fictional.
+
+### Document Center inside Buyer and Listing files
+
+[Buyer transaction](http://127.0.0.1:4173/preview?view=%2Ftransactions%2Fsample-buyer-review&scenario=interactive&pilot=buyer-review#document-center) and
+[Listing transaction](http://127.0.0.1:4173/preview?view=%2Ftransactions%2Fsample-listing-review&scenario=interactive&pilot=listing-review#document-center)
+render the shared transaction workspace. The preview toolbar has two fictional
+PDFs for exercising uploads, revisions, and side-by-side comparison. Complete the
+last checklist item, upload the original, and submit with an actual closing date.
+Use **Open broker view** to find the file in the queue and send the PDF back.
+Switch roles in the same tab to upload the revised PDF and resubmit. Return to
+Broker to compare the versions and accept the closing.
+
+The local browser keeps sample PDFs in memory. The application uses authenticated
+downloads from the existing private file store and accepts PDFs up to 4 MiB.
+The isolated application and HTTP checks run with `npm run test:transaction-document-center`.
+
+### Broker attention by agent
+
+[Open the local broker attention worklist](http://127.0.0.1:4173/preview?view=%2Ftransactions%3Fworklist%3Dbroker-attention&scenario=interactive&pilot=broker-attention&start=broker).
+The case seeds three agents, overdue deadlines, incomplete closing checklists,
+and one returned closing packet. Filter by agent or issue type and open a row to
+focus its deadline, checklist item, or review feedback. Returning to Broker
+attention keeps the filters. Switching **Preview role** to **Agent** shows the
+ordinary transactions view.
+
+```sh
+node --no-warnings tools/design-preview/test-broker-attention-session.mjs
+```
+
 The 20 transaction groups exercise the real adapters, revision/receipt guards,
 atomic refusals, closing/deadline consistency, lifecycle, recovery, privacy and
 Home/contact agreement:

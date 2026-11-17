@@ -30,7 +30,7 @@ export function failure(reason: ServiceFailure): NextResponse {
       return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE });
     case "no_identity":
       return NextResponse.json({ error: "no_identity" }, { status: 403, headers: NO_STORE });
-    case "actual_closing_date_changed":case "closing_review_not_available":case "closing_review_required":case "workflow_not_allowed":case "workflow_limit":case "reopen_pending":case "close_ack_required":case "terminal_reason_required":
+    case "actual_closing_date_changed":case "closing_review_not_available":case "closing_review_required":case "workflow_not_allowed":case "workflow_limit":case "reopen_pending":case "close_ack_required":case "terminal_reason_required":case "document_center_not_available":case "closing_documents_need_replacement":
       return NextResponse.json({error:reason},{status:409,headers:NO_STORE});
     case "invalid_actual_closing_date":case "invalid_closing_review":case "invalid_workflow":return NextResponse.json({error:reason},{status:400,headers:NO_STORE});
     case "invalid_transition":

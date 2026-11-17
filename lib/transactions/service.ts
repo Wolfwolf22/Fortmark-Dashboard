@@ -79,6 +79,7 @@ export type ServiceFailure =
   | "invalid_attachment" | "file_too_large" | "attachment_required" | "attachment_requires_reopen" | "attachment_not_configured" | "attachment_unavailable" | "attachment_limit" | "vendor_unavailable" | "invalid_vendor_details" | "vendor_detail_not_current"
   | "invalid_property" | "property_changed" | "property_linked" | "property_import_unavailable" | "property_not_found" | "property_ambiguous" | "property_not_configured" | "property_unavailable" | "invalid_tour_link" | "tour_link_contact_conflict" | "gc_not_configured"
   | "invalid_closing_review" | "invalid_actual_closing_date" | "actual_closing_date_changed" | "closing_review_not_available" | "closing_review_required"
+  | "document_center_not_available" | "closing_documents_need_replacement"
   | "invalid_workflow" | "workflow_not_allowed" | "workflow_limit" | "reopen_pending" | "close_ack_required" | "terminal_reason_required";
 
 /** The role a contact takes on the deal, by which side FortMark represents. */
@@ -261,9 +262,13 @@ export async function transactionChecklistGate(ctx: TransactionContext, id: stri
   if (checklistMissingStages(checked, from, to).length) return { ok: false, reason: "checklist_not_ready" };
   return checklistBlockers(checked, from, to).length ? { ok: false, reason: "checklist_incomplete" } : { ok: true, value: true };
 }
+export function unsatisfiedChecklistItemSql() {
+  return sql`${transactionChecklistItems.required}=true and (${transactionChecklistItems.completedAt} is null or (${transactionChecklistItems.attachmentRequired}=true and not exists(select 1 from ${transactionChecklistAttachments} a where a.transaction_id=transaction_checklist_items.transaction_id and a.checklist_item_id=transaction_checklist_items.id and a.removed_at is null)))`;
+}
+
 export function checklistGateSql(id: string, from: TransactionStage, to: TransactionStage) {
   const stages = checklistRequiredStages(from, to); if (!stages.length) return sql`true`;
-  return sql`not exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${inArray(transactionChecklistItems.stage, [...stages])} and ${transactionChecklistItems.required}=true and (${transactionChecklistItems.completedAt} is null or (${transactionChecklistItems.attachmentRequired}=true and not exists(select 1 from ${transactionChecklistAttachments} a where a.transaction_id=transaction_checklist_items.transaction_id and a.checklist_item_id=transaction_checklist_items.id and a.removed_at is null))))
+  return sql`not exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${inArray(transactionChecklistItems.stage, [...stages])} and ${unsatisfiedChecklistItemSql()})
     and ${sql.join(stages.map(stage => sql`exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${transactionChecklistItems.stage}=${stage})`), sql` and `)}`;
 }
 

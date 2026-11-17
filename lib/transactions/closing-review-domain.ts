@@ -3,14 +3,18 @@ import { calendarDayKey, isValidCalendarDay } from "./calendar-days.ts";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION, closeAcknowledgementSchema } from "./close-acknowledgement.ts";
 import type { TransactionSide } from "../data/types.ts";
 import type { TransactionStage } from "./stages.ts";
+import { MAX_CLOSING_DOCUMENTS } from "./document-center-domain.ts";
+import { MAX_CHECKLIST_ITEM_ATTACHMENTS } from "./attachment-domain.ts";
+import { MAX_CHECKLIST_TEMPLATE_ITEMS } from "./checklist-template.ts";
 
+const MAX_REVIEW_DOCUMENTS = MAX_CLOSING_DOCUMENTS + MAX_CHECKLIST_ITEM_ATTACHMENTS * MAX_CHECKLIST_TEMPLATE_ITEMS;
 const note = z.string().trim().max(2000).refine(value => !value.includes("\u0000"));
 const returnReason = z.string().trim().min(1).pipe(note);
 const actualClosingDate = z.string().refine(isValidCalendarDay, "Enter a valid actual closing date.");
 const attempt = { requestId: z.string().uuid(), expectedUpdatedAt: z.string().datetime({ offset: true }) };
 export const closingReviewMutationSchema = z.discriminatedUnion("action", [
   z.object({ ...attempt, action: z.literal("submit"), actualClosingDate, note: note.optional(), closeAcknowledgement: closeAcknowledgementSchema }).strict(),
-  z.object({ ...attempt, action: z.literal("return"), reviewId: z.string().uuid(), reason: returnReason }).strict(),
+  z.object({ ...attempt, action: z.literal("return"), reviewId: z.string().uuid(), reason: returnReason, documentVersionIds: z.array(z.string().uuid()).max(MAX_REVIEW_DOCUMENTS).refine(ids => new Set(ids).size === ids.length).optional() }).strict(),
   z.object({ ...attempt, action: z.literal("approve"), reviewId: z.string().uuid(), actualClosingDate, reason: note.optional() }).strict(),
 ]);
 export type ClosingReviewMutation = z.infer<typeof closingReviewMutationSchema>;

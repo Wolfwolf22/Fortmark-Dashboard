@@ -11,6 +11,12 @@ import type { NextConfig } from "next";
  */
 const nextConfig: NextConfig = {
   basePath: "/dashboard",
+  async headers() {
+    return [{
+      source: "/pdfjs/:version/:asset*",
+      headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+    }];
+  },
   /**
    * `/leads` is now `/contacts`: a person stays in the relationship system long
    * after they stop being a lead. The old address keeps working for bookmarks,

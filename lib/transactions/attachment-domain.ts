@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ActiveStage } from "./stages.ts";
-export interface TransactionChecklistAttachment { id: string; itemId: string; filename: string; contentType: string; sizeBytes: number; createdAt: string; updatedAt: string }
+export const MAX_CHECKLIST_ITEM_ATTACHMENTS = 10;
+export interface TransactionChecklistAttachment { id: string; itemId: string; filename: string; contentType: string; sizeBytes: number; createdAt: string; updatedAt: string; documentId?: string }
 const base = { requestId: z.string().uuid(), expectedUpdatedAt: z.string().datetime({ offset: true }), itemId: z.string().uuid(), expectedItemUpdatedAt: z.string().datetime({ offset: true }) };
 export const transactionAttachmentRequirementSchema = z.object({ ...base, attachmentRequired: z.boolean() }).strict();
 export type TransactionAttachmentRequirementInput = z.infer<typeof transactionAttachmentRequirementSchema>;

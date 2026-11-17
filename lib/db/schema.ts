@@ -587,7 +587,7 @@ export const transactionWriteRequests = pgTable("transaction_write_requests", {
   primaryKey({ name: "transaction_write_requests_pkey", columns: [t.actorUserId, t.requestId] }),
   index("transaction_write_requests_transaction_idx").on(t.transactionId),
   check("transaction_write_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
-  check("transaction_write_requests_action_check", sql`${t.action} in ('create','edit','stage','add_deadline','edit_deadline','complete_deadline','reopen_deadline','remove_deadline','complete_checklist','reopen_checklist','upload_attachment','remove_attachment','set_attachment_requirement','set_vendor','edit_vendor_details','upload_vendor_attachment','remove_vendor_attachment','link_property','unlink_property','link_tour','unlink_tour','workflow','closing_review')`),
+  check("transaction_write_requests_action_check", sql`${t.action} in ('create','edit','stage','add_deadline','edit_deadline','complete_deadline','reopen_deadline','remove_deadline','complete_checklist','reopen_checklist','upload_attachment','remove_attachment','set_attachment_requirement','set_vendor','edit_vendor_details','upload_vendor_attachment','remove_vendor_attachment','link_property','unlink_property','link_tour','unlink_tour','workflow','closing_review','upload_closing_document')`),
 ]);
 export type TransactionWriteRequestRow = typeof transactionWriteRequests.$inferSelect;
 
@@ -1557,7 +1557,7 @@ export const calendarWriteRequests=pgTable("calendar_write_requests",{
   actorUserId:uuid("actor_user_id").notNull().references(()=>dashboardUsers.id,{onDelete:"restrict"}),requestId:uuid("request_id").notNull(),brokerageKey:text("brokerage_key").notNull(),action:text("action").notNull(),payloadHash:text("payload_hash").notNull(),result:jsonb("result").$type<{itemId?:string;labelId?:string;annotationItemId?:string;updatedAt:string}>().notNull(),createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),
 },t=>[primaryKey({columns:[t.actorUserId,t.requestId]}),check("calendar_requests_action_check",sql`${t.action} in ('create_item','update_item','cancel_item','create_label','update_label','archive_label','annotate')`),check("calendar_requests_hash_check",sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`)]);
 
-/** Each submission and its decision stay with the listing file's history. */
+/** Each submission and its decision stay with the transaction's history. */
 export const transactionClosingReviews = pgTable("transaction_closing_reviews", {
   id: uuid("id").primaryKey().defaultRandom(),
   transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
@@ -1573,6 +1573,7 @@ export const transactionClosingReviews = pgTable("transaction_closing_reviews", 
   decisionReason: text("decision_reason"),
   decidedAt: timestamp("decided_at", { withTimezone: true }),
 }, t => [
+  unique("transaction_closing_reviews_file_key").on(t.transactionId, t.id),
   uniqueIndex("transaction_closing_reviews_revision_idx").on(t.transactionId, t.fileRevision.desc()),
   index("transaction_closing_reviews_pending_idx").on(t.submittedAt, t.id).where(sql`${t.status}='pending'`),
   check("transaction_closing_reviews_actual_date_check", sql`${t.actualClosingDate} is null or (${t.actualClosingDate} >= date '0001-01-01' and ${t.actualClosingDate} <= (${t.submittedAt} at time zone 'America/New_York')::date)`),
@@ -1584,4 +1585,50 @@ export const transactionClosingReviews = pgTable("transaction_closing_reviews", 
       (${t.status}='pending' and ${t.decidedByUserId} is null and ${t.decidedAt} is null and ${t.decisionReason} is null)
       or (${t.status} in ('returned','approved') and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null
         and (${t.status}='approved' or (${t.decisionReason} is not null and char_length(btrim(${t.decisionReason})) between 1 and 2000))))`),
+]);
+
+export const transactionClosingDocuments = pgTable("transaction_closing_documents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  title: text("title").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  checklistItemId: uuid("checklist_item_id").references(() => transactionChecklistItems.id, { onDelete: "restrict" }),
+  removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [
+  unique("transaction_closing_documents_file_key").on(t.transactionId, t.id),
+  check("transaction_closing_documents_title_check", sql`char_length(btrim(${t.title})) between 1 and 120`),
+]);
+
+export const transactionClosingDocumentVersions = pgTable("transaction_closing_document_versions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  documentId: uuid("document_id").notNull().references(() => transactionClosingDocuments.id, { onDelete: "restrict" }),
+  versionNumber: integer("version_number").notNull(),
+  storagePath: text("storage_path").notNull().unique("transaction_closing_document_versions_storage_path_key"),
+  filename: text("filename").notNull(),
+  contentType: text("content_type").$type<"application/pdf" | "image/jpeg" | "image/png">().notNull().default("application/pdf"),
+  sizeBytes: integer("size_bytes").notNull(),
+  sha256: text("sha256").notNull(),
+  uploadedByUserId: uuid("uploaded_by_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  unique("transaction_closing_document_versions_order_key").on(t.documentId, t.versionNumber),
+  unique("transaction_closing_document_versions_document_key").on(t.documentId, t.id),
+  check("transaction_closing_document_versions_values_check", sql`${t.versionNumber} between 1 and 50
+    and char_length(${t.filename}) between 1 and 180 and ${t.contentType} in ('application/pdf','image/jpeg','image/png')
+    and ${t.sizeBytes} between 1 and 4194304 and ${t.sha256} ~ '^[0-9a-f]{64}$'
+    and ${t.storagePath} ~ '^transaction-files/[0-9a-f-]{36}/[0-9a-f-]{36}\\.(pdf|jpg|png)$'`),
+]);
+
+export const transactionClosingReviewDocuments = pgTable("transaction_closing_review_documents", {
+  transactionId: uuid("transaction_id").notNull(),
+  reviewId: uuid("review_id").notNull(),
+  documentId: uuid("document_id").notNull(),
+  versionId: uuid("version_id").notNull(),
+  returned: boolean("returned").notNull().default(false),
+}, t => [
+  primaryKey({ name: "transaction_closing_review_documents_pkey", columns: [t.reviewId, t.documentId] }),
+  foreignKey({ name: "transaction_closing_review_documents_review_fk", columns: [t.transactionId, t.reviewId], foreignColumns: [transactionClosingReviews.transactionId, transactionClosingReviews.id] }).onDelete("restrict"),
+  foreignKey({ name: "transaction_closing_review_documents_document_fk", columns: [t.transactionId, t.documentId], foreignColumns: [transactionClosingDocuments.transactionId, transactionClosingDocuments.id] }).onDelete("restrict"),
+  foreignKey({ name: "transaction_closing_review_documents_version_fk", columns: [t.documentId, t.versionId], foreignColumns: [transactionClosingDocumentVersions.documentId, transactionClosingDocumentVersions.id] }).onDelete("restrict"),
+  index("transaction_closing_review_documents_file_idx").on(t.transactionId, t.versionId),
 ]);

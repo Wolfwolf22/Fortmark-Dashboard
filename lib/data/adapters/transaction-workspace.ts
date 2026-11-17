@@ -5,6 +5,8 @@ import { getTransactionSource, TransactionsError } from "./transactions";
 import type { TransactionAttachmentUploadInput, TransactionAttachmentRemoveInput, TransactionAttachmentRequirementInput } from "../../transactions/attachment-domain";
 import type { TransactionVendorMutation } from "../../transactions/vendor-domain";
 import type { BrokerReviewQueue, ClosingReviewMutation } from "../../transactions/closing-review-domain";
+import type { BrokerAttention } from "../../transactions/broker-attention-domain";
+import type { DocumentCenter, DocumentVersionUploadInput } from "../../transactions/document-center-domain";
 import type { TransactionChecklistMutation } from "../../transactions/checklist-domain";
 import type { TransactionWorkflowMutation } from "../../transactions/workflow-domain";
 import type { TransactionWorkspace, TransactionDeadlineMutation, UpdateTransactionWorkspaceInput } from "../../transactions/workspace-domain";
@@ -20,6 +22,47 @@ export async function getTransactionWorkspace(id: string, options?: { historyPag
 export async function getBrokerReviewQueue(): Promise<BrokerReviewQueue> {
   if (await getTransactionSource() !== "db") return { items: [], mine: [] };
   return request("/api/transactions/broker-review");
+}
+export async function getBrokerAttention(): Promise<BrokerAttention> {
+  return request("/api/transactions/broker-attention");
+}
+function documentCenterPath(id: string) {
+  return `/api/transactions/${encodeURIComponent(id)}/documents`;
+}
+
+export async function getClosingDocuments(id: string): Promise<DocumentCenter> {
+  await requireSource();
+  return request(documentCenterPath(id));
+}
+
+export async function uploadClosingDocument(id: string, input: DocumentVersionUploadInput, file: File): Promise<DocumentCenter> {
+  await requireSource();
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("requestId", input.requestId);
+  form.append("expectedUpdatedAt", input.expectedUpdatedAt);
+  if ("documentId" in input) form.append("documentId", input.documentId);
+  else form.append("title", input.title);
+  try {
+    return await request(documentCenterPath(id), { method: "POST", body: form });
+  } finally {
+    bumpDataVersion();
+  }
+}
+
+function closingDocumentDownloadPath(id: string, versionId: string): string {
+  return apiPath(`${documentCenterPath(id)}/versions/${encodeURIComponent(versionId)}`);
+}
+
+export async function downloadClosingDocument(id: string, versionId: string, signal?: AbortSignal): Promise<Blob> {
+  await requireSource();
+  const response = await fetch(closingDocumentDownloadPath(id, versionId), {
+    headers: { Accept: "application/pdf, image/jpeg, image/png" }, signal, cache: "no-store",
+  });
+  if (!response.ok) throw new TransactionsError("closing_document_unavailable", response.status);
+  const file = await response.blob();
+  if (!["application/pdf", "image/jpeg", "image/png"].includes(file.type) || !file.size) throw new TransactionsError("closing_document_unavailable", 502);
+  return file;
 }
 export async function mutateClosingReview(id: string, input: ClosingReviewMutation): Promise<TransactionWorkspace> {
   await requireSource();

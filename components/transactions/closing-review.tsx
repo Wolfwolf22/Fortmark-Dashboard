@@ -11,7 +11,8 @@ import { IconWell } from "@/components/ui/icon-well";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { mutateClosingReview } from "@/lib/data/adapters/transaction-workspace";
+import { getClosingDocuments, mutateClosingReview } from "@/lib/data/adapters/transaction-workspace";
+import { useQuery } from "@/lib/data/hooks";
 import { calendarDayKey, formatTransactionDay } from "@/lib/transactions/calendar-days";
 import { checklistBlockers, checklistMissingStages } from "@/lib/transactions/checklist-domain";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "@/lib/transactions/close-acknowledgement";
@@ -19,10 +20,11 @@ import { isActualClosingDate, type ClosingReview, type ClosingReviewRound } from
 import type { TransactionWorkspace } from "@/lib/transactions/workspace-domain";
 import { cn } from "@/lib/utils";
 import { ClosingAcknowledgementFields } from "./closing-acknowledgement-fields";
+import { DocumentCenterCard, type ChecklistDocumentTarget, type DocumentReturnSelection } from "./document-center";
 import { reviewTimestamp, transactionFailure, transactionWriteUncertain } from "./workspace-state";
 
 type Action = "submit" | "return" | "approve";
-type Proposal = { action: Action; updatedAt: string; reviewId?: string; actualClosingDate?: string | null; resubmit?: boolean };
+type Proposal = { action: Action; updatedAt: string; reviewId?: string; actualClosingDate?: string | null; resubmit?: boolean; documentReturn?: DocumentReturnSelection };
 const statusText = {
   not_submitted: "Ready to submit",
   pending: "Pending broker review",
@@ -32,9 +34,9 @@ const statusText = {
 } satisfies Record<ClosingReview["status"], string>;
 
 const actionCopy = {
-  submit: { title: "Submit for broker review", description: "Enter the actual closing date and acknowledge the file for your broker to review.", label: "Send to broker" },
+  submit: { title: "Submit closing packet", description: "Enter the actual closing date. The completed checklist and saved documents go to the broker as one packet.", label: "Send to broker" },
   return: { title: "Send back to agent", description: "The agent will see your reason and can resubmit after addressing it.", label: "Send back" },
-  approve: { title: "Accept and close", description: "Confirm the date the agent entered after reviewing the file and its supporting documents. Accepting closes the transaction and updates Home.", label: "Accept and close" },
+  approve: { title: "Accept and close", description: "Confirm the actual closing date to approve the entire transaction and update Home.", label: "Accept and close" },
 };
 
 function ReviewRound({ round, superseded }: { round: ClosingReviewRound; superseded: boolean }) {
@@ -56,14 +58,17 @@ function ReviewRound({ round, superseded }: { round: ClosingReviewRound; superse
   );
 }
 
-export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefresh }: {
+export function ClosingReviewCard({ workspace, actionsDisabled, checklistTarget, onChecklistTarget, onSaved, onRefresh }: {
   workspace: TransactionWorkspace;
   actionsDisabled: boolean;
+  checklistTarget?: ChecklistDocumentTarget | null;
+  onChecklistTarget?: (target: ChecklistDocumentTarget | null) => void;
   onSaved: (workspace: TransactionWorkspace) => void;
   onRefresh: () => void;
 }) {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [note, setNote] = useState("");
+  const [returnedVersionIds, setReturnedVersionIds] = useState<string[]>([]);
   const [actualClosingDate, setActualClosingDate] = useState("");
   const [dateConfirmed, setDateConfirmed] = useState(false);
   const dateInputId = useId();
@@ -74,41 +79,74 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
   const attempt = useRef<Parameters<typeof mutateClosingReview>[1] | null>(null);
   const saving = useRef(false);
   const review = workspace.closingReview;
-  if (!review?.required) return null;
-
   const { transaction, checklist } = workspace;
+  const documents = useQuery(() => getClosingDocuments(transaction.id), [transaction.id, workspace.updatedAt]);
+  const center = documents.data;
+  const currentDocuments = Boolean(center && !documents.error && Date.parse(center.updatedAt) === Date.parse(workspace.updatedAt));
+  const reviewingDisabled = actionsDisabled || !currentDocuments;
+  const replacementsNeeded = Boolean(center?.unresolvedReturns.length);
+  const latest = review?.rounds[0];
+  const submittedDocuments = center?.documents.flatMap(document => {
+    const submitted = document.versions.find(version => version.status === "submitted" && version.reviewId === latest?.id);
+    return submitted ? [{ documentTitle: document.checklistItemId ? submitted.filename : document.title, versionId: submitted.id, versionNumber: submitted.versionNumber }] : [];
+  }) ?? [];
+  function refresh() {
+    documents.refetch();
+    onRefresh();
+  }
+  const documentCard = (
+    <DocumentCenterCard
+      transactionId={transaction.id}
+      center={center}
+      loading={documents.loading}
+      error={documents.error}
+      actionsDisabled={reviewingDisabled}
+      currentRevision={currentDocuments}
+      pendingReviewId={review?.canDecide ? latest?.id : undefined}
+      checklistTarget={checklistTarget}
+      onChecklistTarget={onChecklistTarget}
+      onReturn={selection => open("return", selection)}
+      onRefresh={refresh}
+    />
+  );
+  const closingStage = transaction.stage === "closing_prep";
+  if (!review?.required || (!closingStage && transaction.stage !== "closed" && review.status === "not_submitted")) return documentCard;
+
   const closed = transaction.stage === "closed";
   const blockers = checklistBlockers(checklist.items, transaction.stage, "closed");
   const missingStages = checklistMissingStages(checklist.items, transaction.stage, "closed");
   const checklistReady = !blockers.length && !missingStages.length;
-  const latest = review.rounds[0];
   const inReview = review.status === "pending";
   const approved = review.status === "approved";
   const returned = review.status === "returned";
   const mustResubmit = returned || review.status === "needs_resubmission";
-  const canSubmit = !actionsDisabled && review.canSubmit && checklistReady;
-  const canDecide = !actionsDisabled && review.canDecide;
+  const canSubmit = !reviewingDisabled && review.canSubmit && checklistReady && !replacementsNeeded;
+  const canDecide = !reviewingDisabled && review.canDecide;
   const stale = Boolean(proposal && proposal.updatedAt !== workspace.updatedAt);
   const copy = proposal ? actionCopy[proposal.action] : null;
-  const dialogTitle = proposal?.action === "approve" && copy
+  const dialogTitle = proposal?.documentReturn ? "Send document back" : proposal?.action === "approve" && copy
     ? `${copy.title} ${transaction.side === "buyer" ? "Buyer" : "Listing"} file`
-    : proposal?.resubmit ? "Resubmit for broker review" : copy?.title;
+    : proposal?.resubmit ? "Resubmit closing packet" : copy?.title;
   const now = new Date();
   const today = calendarDayKey(now);
   const validClosingDate = isActualClosingDate(actualClosingDate, now);
   const canSave = proposal?.action === "submit"
     ? canSubmit && acknowledged && validClosingDate
-    : Boolean(canDecide && proposal?.reviewId && (proposal.action === "return" ? note.trim() : proposal.actualClosingDate && dateConfirmed));
+    : Boolean(canDecide && proposal?.reviewId && (proposal.action === "return"
+      ? note.trim() && (!proposal.documentReturn || returnedVersionIds.length > 0)
+      : proposal.actualClosingDate && dateConfirmed));
 
-  function open(action: Action) {
+  function open(action: Action, documentReturn?: DocumentReturnSelection) {
     setProposal({
       action,
       updatedAt: workspace.updatedAt,
       reviewId: latest?.id,
       actualClosingDate: latest?.actualClosingDate,
       resubmit: action === "submit" && mustResubmit,
+      documentReturn,
     });
     setNote("");
+    setReturnedVersionIds(documentReturn ? [documentReturn.versionId] : []);
     setActualClosingDate(latest?.actualClosingDate ?? "");
     setDateConfirmed(false);
     setAcknowledged(false);
@@ -132,7 +170,7 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
           closeAcknowledgement: { version: CLOSE_ACKNOWLEDGEMENT_VERSION, reviewedToEnd: true, acknowledged: true },
         };
       } else if (proposal.action === "return" && proposal.reviewId) {
-        attempt.current = { ...base, action: "return", reviewId: proposal.reviewId, reason: content };
+        attempt.current = { ...base, action: "return", reviewId: proposal.reviewId, reason: content, ...(returnedVersionIds.length ? { documentVersionIds: returnedVersionIds } : {}) };
       } else if (proposal.reviewId && proposal.actualClosingDate) {
         attempt.current = { ...base, action: "approve", reviewId: proposal.reviewId, actualClosingDate: proposal.actualClosingDate, reason: content || undefined };
       }
@@ -144,14 +182,17 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
     try {
       const result = await mutateClosingReview(transaction.id, attempt.current);
       onSaved(result);
-      onRefresh();
+      refresh();
       setProposal(null);
       setUncertain(false);
       attempt.current = null;
     } catch (failure) {
-      setError(transactionFailure(failure));
+      const code = (failure as { code?: string } | null)?.code;
+      setError(code === "closing_documents_need_replacement"
+        ? "Replace the returned files in Document Center before resubmitting."
+        : transactionFailure(failure));
       setUncertain(transactionWriteUncertain(failure));
-      onRefresh();
+      refresh();
     } finally {
       saving.current = false;
       setBusy(false);
@@ -166,16 +207,19 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
     ? `Accepted and closed by ${latest.decidedByName}. Review decisions remain in the file history.`
     : "The transaction is closed. Review decisions remain in the file history.";
   else if (inReview) description = canDecide
-    ? "Review the checklist and attachments. Accept the file to close it, or send it back with feedback."
+    ? "Make one decision for the transaction. Open supporting documents as needed."
     : "Your broker will close the file when they accept it. If you make changes while it’s pending, resubmit the file.";
+  else if (replacementsNeeded) description = "Upload replacements for the returned files in Document Center before resubmitting.";
   else if (returned) description = "Address the broker’s feedback, then resubmit this file.";
   else if (mustResubmit) description = "The file changed after submission. Send the current version back for broker review.";
-  else if (canSubmit) description = "The required checklist is complete. Acknowledge the file and submit it for broker review.";
+  else if (canSubmit) description = "Submit the completed checklist and documents together for a single broker review at closing.";
 
   const step = closed ? 3 : checklistReady ? 1 : 0;
   const steps = [{ label: "Checklist", icon: FileText, done: checklistReady || closed }, { label: "Broker review", icon: ShieldCheck, done: closed }, { label: "Close file", icon: Flag, done: closed }];
 
   return (
+    <>
+    {documentCard}
     <Card id="closing-review" tabIndex={-1} className="scroll-mt-24 overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border bg-tint/50 p-4 sm:p-5">
         <div className="flex min-w-0 items-start gap-3">
@@ -231,7 +275,7 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
         )}
         {!closed && (
           <div className="flex flex-wrap items-center gap-2">
-            {canSubmit && <Button type="button" onClick={() => open("submit")}><Send aria-hidden />{mustResubmit ? "Resubmit for review" : "Submit for review"}</Button>}
+            {canSubmit && <Button type="button" onClick={() => open("submit")}><Send aria-hidden />{mustResubmit ? "Resubmit closing packet" : "Submit closing packet"}</Button>}
             {canDecide && <>
               <Button type="button" onClick={() => open("approve")}><ShieldCheck aria-hidden />Accept and close</Button>
               <Button type="button" variant="outline" onClick={() => open("return")}><RotateCcw aria-hidden />Send back</Button>
@@ -259,7 +303,9 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
           >
             <DialogHeader>
               <DialogTitle>{dialogTitle}</DialogTitle>
-              <DialogDescription>{copy.description}</DialogDescription>
+              <DialogDescription>
+                {proposal.documentReturn ? `${proposal.documentReturn.documentTitle} · Version ${proposal.documentReturn.versionNumber}. The agent must replace this file before resubmitting.` : copy.description}
+              </DialogDescription>
             </DialogHeader>
             <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save(); }}>
               {proposal.action === "submit" && !uncertain && (
@@ -290,6 +336,24 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
                   <p className="text-xs text-muted-foreground">This date is used for closed reporting. If it needs a correction, send the file back to the agent.</p>
                 </div>
               )}
+              {proposal.action === "return" && submittedDocuments.length > 0 && (
+                <fieldset className="space-y-2 rounded-panel border border-border p-3">
+                  <legend className="px-1 text-sm font-semibold">Files to replace</legend>
+                  {submittedDocuments.map(document => (
+                    <label key={document.versionId} className="flex items-start gap-3 text-sm">
+                      <Checkbox
+                        checked={returnedVersionIds.includes(document.versionId)}
+                        disabled={busy || stale || uncertain || proposal.documentReturn?.versionId === document.versionId}
+                        onCheckedChange={checked => setReturnedVersionIds(previous => checked === true
+                          ? [...previous, document.versionId]
+                          : previous.filter(id => id !== document.versionId))}
+                      />
+                      <span className="[overflow-wrap:anywhere]">{document.documentTitle} · Version {document.versionNumber}</span>
+                    </label>
+                  ))}
+                  {!proposal.documentReturn && <p className="text-xs text-muted-foreground">Select any files the agent needs to replace.</p>}
+                </fieldset>
+              )}
               <label className="grid gap-1.5 text-sm font-medium">
                 {proposal.action === "return" ? "Reason for sending back" : "Note (optional)"}
                 <Textarea value={note} onChange={event => setNote(event.target.value)} maxLength={2000} required={proposal.action === "return"} disabled={busy || uncertain} rows={4} />
@@ -307,5 +371,6 @@ export function ClosingReviewCard({ workspace, actionsDisabled, onSaved, onRefre
         </Dialog>
       )}
     </Card>
+    </>
   );
 }

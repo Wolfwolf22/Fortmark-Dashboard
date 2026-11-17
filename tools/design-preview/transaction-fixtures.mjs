@@ -9,14 +9,17 @@ import { LISTING_CHECKLIST_STARTER } from "../../lib/transactions/listing-checkl
 import { BUYER_CHECKLIST_STARTER } from "../../lib/transactions/buyer-checklist-template.ts";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "../../lib/transactions/close-acknowledgement.ts";
 import { EMPTY_LISTING_PLAN } from "../../lib/transactions/workflow-domain.ts";
-import { closingReviewPilot, closingReviewPilots, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { BUYER_DOCUMENTS_PILOT, closingReviewPilot, closingReviewPilots, MOCK_AGENT_ID, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import { BUYER_PACKET_ACTUAL_CLOSING, BUYER_PACKET_SCHEDULED_CLOSING, packetChecklistAttachment, seedBuyerClosingPacket } from "./buyer-packet-model.mjs";
+import { sampleChecklistClosingPdfs } from "./buyer-packet-documents.mjs";
+import { seedBrokerAttentionBundles } from "./broker-attention-fixtures.mjs";
 
 const day = offset => new Date(Date.parse(`${calendarDayKey(contactFixtureNow)}T12:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
 const stamp = offset => new Date(contactFixtureNow.getTime() + offset * 86400000).toISOString();
 const fixtureAliases = visualTransactions.map((deal, index) => [deal.id, `88000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`]);
 const ids = new Map(fixtureAliases), names = new Map(fixtureAliases.map(([alias, id]) => [id, alias]));
 for (const pilot of closingReviewPilots) {
-  const alias = pilot.path.split("/").at(-1);
+  const alias = pilot === BUYER_DOCUMENTS_PILOT ? "sample-buyer-documents" : pilot.path.split("/").at(-1);
   ids.set(alias, pilot.id);
   names.set(pilot.id, alias);
 }
@@ -47,10 +50,24 @@ const closingFile = sampleTransactionBundles.find(bundle => bundle.row.stage ===
 const reviewSeedRevision = stamp(-1);
 export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
   const listing = pilot.side === "listing";
+  const buyerPacket = pilot === BUYER_DOCUMENTS_PILOT;
+  const agentId = buyerPacket ? MOCK_AGENT_ID : SAMPLE_AGENT_ID;
   const template = listing ? LISTING_CHECKLIST_STARTER : BUYER_CHECKLIST_STARTER;
   const lastClosingItem = template.items.filter(item => item.stage === "closing_prep").at(-1);
-  const submittedSample = startsAtBrokerReview() && closingReviewPilot()?.key === pilot.key;
+  const submittedSample = buyerPacket || startsAtBrokerReview() && closingReviewPilot()?.key === pilot.key;
   const recordId = (prefix, position = 0) => `${prefix}000000-0000-4000-8000-${String(10100 + index * 100 + position).padStart(12, "0")}`;
+  const closingPacket = buyerPacket ? seedBuyerClosingPacket(recordId("93"), recordId("94"), reviewSeedRevision) : null;
+  const evidencePosition = template.items.findIndex(item => item.templateKey === `${pilot.side}.final-file`);
+  const existingPdf = pilot.checklistDocuments ? sampleChecklistClosingPdfs(pilot.side)[0] : null;
+  const attachmentId = recordId("94"), evidenceItemId = recordId("92", evidencePosition);
+  const bytes = existingPdf && new TextEncoder().encode(existingPdf.text);
+  const existingAttachment = existingPdf && { id: attachmentId, itemId: evidenceItemId, documentId: attachmentId,
+    filename: existingPdf.filename, contentType: "application/pdf", sizeBytes: bytes.length,
+    createdAt: reviewSeedRevision, updatedAt: reviewSeedRevision };
+  const existingDocument = existingAttachment && { id: attachmentId, title: existingPdf.filename.replace(/\.pdf$/, ""),
+    checklistItemId: evidenceItemId, checklistItemLabel: template.items[evidencePosition].label,
+    versions: [{ id: attachmentId, versionNumber: 1, filename: existingPdf.filename, sizeBytes: bytes.length,
+      contentType: "application/pdf", bytes, uploadedAt: reviewSeedRevision, uploadedByName: "Sample Agent" }] };
   return {
     row: {
       ...closingFile.row,
@@ -58,8 +75,15 @@ export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
       addressLine1: listing ? "Sample Seabreeze Listing" : "Sample Harbor Purchase",
       side: pilot.side,
       listingKey: null,
-      agentUserId: SAMPLE_AGENT_ID,
+      agentUserId: agentId,
+      ...(buyerPacket ? {
+        addressLine1: "Sample Coastal Residence", city: "Fort Lauderdale",
+        listingKey: "sample-coastal", mlsNumber: "SAMPLE-001", listingDataset: "synthetic-preview", listingLinkedAt: reviewSeedRevision,
+        contractPriceCents: 75000000, listPriceCents: 78500000, closingDate: BUYER_PACKET_SCHEDULED_CLOSING,
+        createdByUserId: agentId, updatedByUserId: agentId,
+      } : {}),
       closingReviewRequired: true,
+      ...(existingDocument ? { closingDate: BUYER_PACKET_SCHEDULED_CLOSING } : {}),
       checklistTemplateVersion: listing ? "listing-pilot-v1" : `buyer-v${template.version}`,
       listingPlan: listing ? { ...EMPTY_LISTING_PLAN, goLiveDate: day(-32), expirationDate: day(58), status: "active" } : EMPTY_LISTING_PLAN,
       notes: submittedSample ? "Sample file submitted with an agent closing acknowledgement." : "Sample file ready for the final checklist confirmation and broker review.",
@@ -70,22 +94,27 @@ export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
       id: recordId("89"),
       transactionId: pilot.id,
       role: listing ? "seller" : "buyer",
-      displayName: listing ? "Sample Seabreeze Seller" : "Sample Harbor Buyer",
+      displayName: buyerPacket ? "Jordan Sample" : listing ? "Sample Seabreeze Seller" : "Sample Harbor Buyer",
       contactId: null,
     }],
     deadlines: closingFile.deadlines.map((deadline, position) => ({
       ...deadline, id: recordId("90", position), transactionId: pilot.id,
+      ...((buyerPacket || existingDocument) && deadline.kind === "closing" ? { dueDate: BUYER_PACKET_SCHEDULED_CLOSING } : {}),
     })),
     checklist: template.items.map((item, sortOrder) => {
-      const complete = submittedSample || item.templateKey !== lastClosingItem.templateKey;
+      const complete = submittedSample || pilot.checklistDocuments || item.templateKey !== lastClosingItem.templateKey;
+      const id = recordId("92", sortOrder);
+      const packetItem = closingPacket && item.templateKey === "buyer.final-file";
+      const evidence = existingAttachment && sortOrder === evidencePosition;
       return {
         ...item,
-        id: recordId("92", sortOrder),
+        id,
         transactionId: pilot.id,
         sortOrder,
-        attachments: [],
+        attachmentRequired: packetItem || evidence ? true : item.attachmentRequired,
+        attachments: evidence ? [existingAttachment] : packetItem ? [packetChecklistAttachment(closingPacket.versions[0], id, reviewSeedRevision)] : [],
         completedAt: complete ? reviewSeedRevision : null,
-        completedByUserId: complete ? SAMPLE_AGENT_ID : null,
+        completedByUserId: complete ? agentId : null,
         createdAt: stamp(-35),
         updatedAt: reviewSeedRevision,
       };
@@ -100,9 +129,11 @@ export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
     closingReviewRounds: submittedSample ? [{
       id: recordId("95"),
       submittedAt: reviewSeedRevision,
-      submittedByName: "Sample Agent",
-      submissionNote: `The ${pilot.label} checklist is complete. Please review the closing file.`,
-      actualClosingDate: day(-1),
+      submittedByName: buyerPacket ? "Mock Agent" : "Sample Agent",
+      submissionNote: buyerPacket ? "The Buyer checklist is complete. Please review the attached closing statement." : `The ${pilot.label} checklist is complete. Please review the closing file.`,
+      actualClosingDate: buyerPacket || existingDocument ? BUYER_PACKET_ACTUAL_CLOSING : day(-1),
+      ...(closingPacket ? { packetVersionId: closingPacket.versions[0].id } : {}),
+      ...(existingDocument ? { documentVersionIds: [attachmentId] } : {}),
       acknowledgementVersion: CLOSE_ACKNOWLEDGEMENT_VERSION,
       acknowledgedAt: reviewSeedRevision,
       status: "pending",
@@ -111,5 +142,13 @@ export const sampleReviewBundles = closingReviewPilots.map((pilot, index) => {
       reason: null,
       fileRevision: reviewSeedRevision,
     }] : [],
+    ...(closingPacket ? { closingPacket } : {}),
+    ...(existingDocument ? { closingDocuments: [existingDocument] } : {}),
   };
 });
+
+export const sampleBrokerAttentionBundles = seedBrokerAttentionBundles(closingFile, day, stamp);
+for (const bundle of sampleBrokerAttentionBundles) {
+  ids.set(bundle.alias, bundle.row.id);
+  names.set(bundle.row.id, bundle.alias);
+}

@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import {
-  auditEvents, professionalProfiles, transactionClosingReviews, transactionEvents,
+  auditEvents, professionalProfiles, transactionClosingReviews, transactionClosingReviewDocuments, transactionEvents,
   transactionReopenRequests, transactions, transactionWriteRequests, type TransactionRow,
 } from "../db/schema.ts";
 import { isRecordId } from "../db/ids.ts";
@@ -12,6 +12,7 @@ import { getTransactionWorkspace } from "./workspace-service.ts";
 import type { TransactionWorkspace } from "./workspace-domain.ts";
 import { ACTIVE_STAGES, type TransactionStage } from "./stages.ts";
 import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "./close-acknowledgement.ts";
+import { readLatestDocumentVersions, readReviewDocumentVersions } from "./document-center-service.ts";
 import {
   checklistGateSql, isTransactionGuardConflict, nextTransactionRevision, transactionActorGuard,
   transactionChecklistGate, transactionChecklistLocks, transactionRevisionGuard, transactionStageHistoryWrites, transactionStageValues, transactionWriteLocks,
@@ -135,6 +136,24 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
     if (!gate.ok) return gate;
   }
 
+  const returnedVersionIds = d.action === "return" ? d.documentVersionIds ?? [] : [];
+  const snapshot = d.action === "submit" ? await readLatestDocumentVersions(ctx, id) : [];
+  if (d.action === "submit" && latest?.status === "returned") {
+    const previousSnapshot = await readReviewDocumentVersions(ctx, id, latest.id);
+    const currentVersions = new Map(snapshot.map(document => [document.documentId, document.versionId]));
+    if (previousSnapshot.some(document => {
+      const current = currentVersions.get(document.documentId);
+      return document.returned && (!current || current === document.versionId);
+    })) {
+      return { ok: false, reason: "closing_documents_need_replacement" };
+    }
+  }
+  if (d.action === "return" && returnedVersionIds.length) {
+    const currentSnapshot = await readReviewDocumentVersions(ctx, id, d.reviewId);
+    const versionsInReview = new Set(currentSnapshot.map(document => document.versionId));
+    if (returnedVersionIds.some(versionId => !versionsInReview.has(versionId))) return { ok: false, reason: "invalid_closing_review" };
+  }
+
   const revision = nextTransactionRevision(row, now);
   const reviewId = d.action === "submit" ? randomUUID() : d.reviewId;
   const fileGuard = and(transactionRevisionGuard(ctx, row, d.expectedUpdatedAt), eq(transactions.side, row.side), eq(transactions.closingReviewRequired, true));
@@ -152,6 +171,8 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
   const safe = {
     action: `${d.action}_closing_review`, fields: ["closingReview"], reviewId,
     ...(d.action === "submit" ? { mockAcknowledgementVersion: d.closeAcknowledgement.version, acknowledgedAt: now.toISOString() } : {}),
+    ...(snapshot.length ? { submittedDocumentCount: snapshot.length } : {}),
+    ...(returnedVersionIds.length ? { returnedDocumentCount: returnedVersionIds.length } : {}),
   };
   const stageHistory = d.action === "approve" ? transactionStageHistoryWrites(ctx, id, {
     from: row.stage, to: "closed", closingReviewId: reviewId, actualClosingDate: d.actualClosingDate,
@@ -179,6 +200,12 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
         actualClosingDate: d.actualClosingDate, acknowledgementVersion: d.closeAcknowledgement.version, acknowledgedAt: now,
       })
       : ctx.db.update(transactionClosingReviews).set({ fileRevision: revision, status: d.action === "approve" ? "approved" : "returned", decidedByUserId: ctx.actor.userId, decisionReason: d.reason || null, decidedAt: now }).where(decisionGuard),
+    // Uploads, snapshots and decisions serialize on the same transaction row and revision.
+    ...(snapshot.length ? [ctx.db.insert(transactionClosingReviewDocuments).values(snapshot.map(document => ({ ...document, transactionId: id, reviewId })))] : []),
+    ...(returnedVersionIds.length ? [ctx.db.update(transactionClosingReviewDocuments).set({ returned: true }).where(and(
+      eq(transactionClosingReviewDocuments.transactionId, id), eq(transactionClosingReviewDocuments.reviewId, reviewId),
+      inArray(transactionClosingReviewDocuments.versionId, returnedVersionIds),
+    ))] : []),
     ctx.db.insert(transactionEvents).values({ transactionId: id, actorUserId: ctx.actor.userId, eventType: "transaction_updated", safeMetadata: safe, createdAt: now }),
     ctx.db.insert(auditEvents).values({ actorUserId: ctx.actor.userId, eventType: "transaction_updated", safeMetadata: { transactionId: id, ...safe }, createdAt: now }),
     ...stageHistory,

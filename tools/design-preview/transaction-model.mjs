@@ -1,6 +1,6 @@
 // One ephemeral transaction book shared by the real board/file adapters,
 // Home metrics and contact links. Every mutation stays in synthetic memory.
-import { sampleTransactionBundles, sampleReviewBundles, previewTransactionId, previewTransactionPublicId } from "./transaction-fixtures.mjs";
+import { sampleTransactionBundles, sampleReviewBundles, sampleBrokerAttentionBundles, previewTransactionId, previewTransactionPublicId } from "./transaction-fixtures.mjs";
 import { toTransaction } from "../../lib/transactions/projection.ts";
 import { createTransactionSchema, stageChangeSchema, initialDeadlines } from "../../lib/transactions/validation.ts";
 import { transactionDetailsSchema, updateTransactionWorkspaceSchema, transactionDeadlineMutationSchema } from "../../lib/transactions/workspace-domain.ts";
@@ -16,11 +16,17 @@ import { previewRecordId, previewPublicRecordId } from "./import-merge-fixtures.
 import { contactAgents } from "./contact-fixtures.mjs";
 import { announceReadOnly } from "./read-only.mjs";
 import { previewAttachmentDefault, projectPreviewVendors } from "./transaction-operations.mjs";
-import { closingReviewPilot, closingReviewPilots, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
+import { BROKER_ATTENTION_PILOT, BUYER_DOCUMENTS_PILOT, closingReviewPilot, closingReviewPilots, MOCK_AGENT_ID, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
 import { currentPreviewChecklistTemplate } from "./checklist-template.mjs";
+import { detectTransactionAttachment, MAX_TRANSACTION_ATTACHMENT_BYTES, normalizeTransactionAttachmentFilename } from "../../lib/transactions/attachment-format.ts";
+import { findPacketSample, packetChecklistAttachment, packetReplacementSchema, packetVersionIdSchema, samePacketBytes, samplePacketReplacement } from "./buyer-packet-model.mjs";
+import { documentVersionUploadSchema, MAX_CLOSING_DOCUMENTS, MAX_CLOSING_DOCUMENT_VERSIONS } from "../../lib/transactions/document-center-domain.ts";
+import { activePreviewClosingDocuments, canPreviewDocumentUpload, previewClosingDocumentSnapshot, previewClosingDocumentsNeedReplacement, projectPreviewDocumentCenter } from "./document-center-model.mjs";
 
-const copy = value => structuredClone(value), records = new Map([...sampleTransactionBundles, ...sampleReviewBundles].map(bundle => [bundle.row.id, copy(bundle)])), receipts = new Map(), homeEvents = new Set(), remoteReads = new Set();
+const copy = value => structuredClone(value), records = new Map([...sampleTransactionBundles, ...sampleReviewBundles, ...sampleBrokerAttentionBundles].map(bundle => [bundle.row.id, copy(bundle)])), receipts = new Map(), homeEvents = new Set(), remoteReads = new Set();
 const pilotFileIds = new Set(closingReviewPilots.map(pilot => pilot.id));
+const attentionFileIds = new Set(sampleBrokerAttentionBundles.map(bundle => bundle.row.id));
+const seededFileIds = new Set(records.keys());
 let chain = Promise.resolve(), failedOnce = false;
 const serialized = work => { const value = chain.then(work, work); chain = value.catch(() => {}); return value; };
 export class PreviewTransactionError extends Error { constructor(code, status = 400) { super(code); this.code = code; this.status = status; } }
@@ -29,8 +35,10 @@ const privileged = () => ["admin", "broker", "transaction_coordinator"].includes
 const visible = (bundle,includeDeleted=false) => (!bundle.row.deletedAt||includeDeleted) && bundle.row.brokerageKey === SAMPLE_ACTOR.brokerageKey && (privileged() || bundle.row.agentUserId === SAMPLE_ACTOR.userId);
 function all() {
   if (interactiveSamples()) {
-    const pilotFileId = closingReviewPilot()?.id;
-    return [...records.values()].filter(({ row }) => !pilotFileIds.has(row.id) || row.id === pilotFileId);
+    const pilot = closingReviewPilot();
+    if (pilot === BUYER_DOCUMENTS_PILOT) return [records.get(pilot.id)];
+    if (pilot === BROKER_ATTENTION_PILOT) return [...records.values()].filter(({ row }) => attentionFileIds.has(row.id) || !seededFileIds.has(row.id));
+    return [...records.values()].filter(({ row }) => !attentionFileIds.has(row.id) && (!pilotFileIds.has(row.id) || row.id === pilot?.id));
   }
   if (getPreviewScenario() !== "conflict") return sampleTransactionBundles;
   return sampleTransactionBundles.map(bundle => remoteReads.has(bundle.row.id) ? {
@@ -51,7 +59,12 @@ function writeMode(id) {
 function parse(schema, input) { const parsed = schema.safeParse(input); if (!parsed.success) fail("invalid_transaction"); return parsed.data; }
 function revision(actual, expected) { if (Date.parse(actual) !== Date.parse(expected)) fail("conflict", 409); }
 const asDate = value => value ? new Date(value) : null;
-const previewAgentName = id => id === SAMPLE_BROKER_ID ? "Sample Broker" : id === SAMPLE_REVIEW_ADMIN_ID ? "Sample Admin" : contactAgents.find(agent => agent.id === id)?.name || "Sample Agent";
+export const previewAgentName = id => {
+  if (id === MOCK_AGENT_ID) return "Mock Agent";
+  if (id === SAMPLE_BROKER_ID) return "Sample Broker";
+  if (id === SAMPLE_REVIEW_ADMIN_ID) return "Sample Admin";
+  return contactAgents.find(agent => agent.id === id)?.name || "Sample Agent";
+};
 function project(bundle, now = new Date()) {
   const row = { ...bundle.row, createdAt: new Date(bundle.row.createdAt), updatedAt: new Date(bundle.row.updatedAt), listingLinkedAt: asDate(bundle.row.listingLinkedAt), deletedAt:asDate(bundle.row.deletedAt) };
   const deadlines = bundle.deadlines.map(item => ({ ...item, createdAt: new Date(item.createdAt), updatedAt: new Date(item.updatedAt), completedAt: asDate(item.completedAt), removedAt: asDate(item.removedAt) }));
@@ -96,7 +109,7 @@ function projectClosingReview(bundle) {
     status,
     canSubmit: active && SAMPLE_ACTOR.role !== "member" && status !== "pending" && status !== "approved",
     canDecide: active && canReviewTransactionClosings(SAMPLE_ACTOR.role) && status === "pending",
-    rounds: (bundle.closingReviewRounds || []).slice(0, 50).map(({ fileRevision, ...round }) => round),
+    rounds: (bundle.closingReviewRounds || []).slice(0, 50).map(({ fileRevision, packetVersionId, documentVersionIds, returnedDocumentIds, ...round }) => round),
   };
 }
 
@@ -145,7 +158,8 @@ function workspace(bundle, historyPage = 1, now = new Date()) {
     history: { items: history.slice((page - 1) * 20, page * 20), total: history.length, page, pageSize: 20 }, canEdit: bundle.row.side !== "gc" && !bundle.row.deletedAt && SAMPLE_ACTOR.role !== "member" && !isTerminalStage(bundle.row.stage), updatedAt: bundle.row.updatedAt,workflow:projectWorkflow(bundle), closingReview: projectClosingReview(bundle) };
 }
 export function getPreviewTransactionWorkspace(id, options = {}, now = new Date()) { return workspace(load(id,Boolean(options.includeDeleted)), options.historyPage || 1, now); }
-async function hash(value) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalTourFingerprint(value))))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
+async function digest(bytes) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
+const hash = value => digest(new TextEncoder().encode(canonicalTourFingerprint(value)));
 async function begin(id, input, action, includeDeleted=false) {
   const normalizedId = id ? previewTransactionId(id) : null, payloadHash = await hash({ id: normalizedId, input }), key = `${SAMPLE_ACTOR.userId}:${input.requestId}`, receipt = receipts.get(key);
   if (receipt) { const current = load(receipt.id,includeDeleted); writable(current, false, true,includeDeleted); if (receipt.action !== action || receipt.hash !== payloadHash) fail("request_conflict", 409); return { repeated: current }; }
@@ -156,7 +170,179 @@ function event(bundle, action, fields, now, extra = {}) {
   bundle.history.push(item); if (["create","stage","checklist_stage","reopen_stage"].includes(action)) homeEvents.add(item.id);
 }
 function save(bundle, started, action, result = {}) { records.set(bundle.row.id, copy(bundle)); receipts.set(started.key, { id: bundle.row.id, action, hash: started.payloadHash, ...result }); }
-export function mutatePreviewClosingReview(id, input, now = new Date()) {
+
+export function readPreviewDocumentCenter(id) {
+  const bundle = load(id);
+  if (!isClosingReviewSide(bundle.row.side)) fail("document_center_not_available", 409);
+  return projectPreviewDocumentCenter(bundle, currentReviewStatus(bundle), interactiveSamples());
+}
+
+export function downloadPreviewClosingDocument(id, versionId) {
+  const bundle = load(id);
+  const version = activePreviewClosingDocuments(bundle).flatMap(document => document.versions).find(entry => entry.id === versionId);
+  if (!version) fail("not_found", 404);
+  return new Response(version.bytes, { headers: {
+    "Content-Type": version.contentType ?? "application/pdf", "Content-Length": String(version.sizeBytes), "Cache-Control": "private, no-store",
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(version.filename.toWellFormed())}`, "X-Content-Type-Options": "nosniff",
+  } });
+}
+
+export async function uploadPreviewClosingDocument(id, input, file, now = new Date()) {
+  writeMode(id);
+  const actorId = SAMPLE_ACTOR.userId;
+  const parsed = documentVersionUploadSchema.safeParse(input);
+  if (!parsed.success || !file || typeof file.arrayBuffer !== "function" || !file.size) fail("invalid_attachment");
+  if (file.size > MAX_TRANSACTION_ATTACHMENT_BYTES) fail("file_too_large", 413);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const format = detectTransactionAttachment(bytes);
+  if (!format) fail("invalid_attachment");
+  const filename = normalizeTransactionAttachmentFilename(file.name, format.extension), sha256 = await digest(bytes), action = "upload_closing_document";
+  await serialized(async () => {
+    const started = await begin(id, { ...parsed.data, filename, sha256 }, action);
+    if (actorId !== SAMPLE_ACTOR.userId) fail("forbidden", 403);
+    if (started.repeated) return;
+    const bundle = load(id), row = bundle.row;
+    writable(bundle, false);
+    revision(row.updatedAt, parsed.data.expectedUpdatedAt);
+    if (!canPreviewDocumentUpload(bundle, currentReviewStatus(bundle))) fail("document_center_not_available", 409);
+    const documents = bundle.closingDocuments ??= [];
+    const replacement = "documentId" in parsed.data;
+    const document = replacement ? activePreviewClosingDocuments(bundle).find(entry => entry.id === parsed.data.documentId)
+      : { id: crypto.randomUUID(), title: parsed.data.title, versions: [] };
+    if (!document) fail("not_found", 404);
+    if (!document.checklistItemId && format.contentType !== "application/pdf") fail("invalid_attachment");
+    if (replacement) {
+      const returnedIds = bundle.closingReviewRounds?.[0]?.returnedDocumentIds ?? [];
+      if (document.versions.some((version, index) => (index === 0 || returnedIds.includes(version.id)) &&
+        (version.sha256 === sha256 || samePacketBytes(version.bytes, bytes)))) fail("invalid_attachment");
+    }
+    if ((!replacement && documents.filter(entry => !entry.checklistItemId).length >= MAX_CLOSING_DOCUMENTS) || document.versions.length >= MAX_CLOSING_DOCUMENT_VERSIONS) fail("attachment_limit", 409);
+    const next = nextSampleRevision(row.updatedAt), stamp = now.toISOString();
+    const version = { id: crypto.randomUUID(), versionNumber: document.versions.length + 1, filename, sha256,
+      contentType: format.contentType, sizeBytes: bytes.length, uploadedAt: stamp, uploadedByName: previewAgentName(actorId), bytes };
+    if (document.checklistItemId) {
+      const item = bundle.checklist.find(item => item.id === document.checklistItemId);
+      const active = item?.attachments.find(attachment => attachment.id === document.versions[0].id && !attachment.removedAt);
+      if (!active) fail("not_found", 404);
+      Object.assign(active, { removedAt: next, updatedAt: next });
+      item.attachments.push({ id: version.id, itemId: item.id, documentId: document.id, filename, contentType: format.contentType,
+        sizeBytes: bytes.length, createdAt: stamp, updatedAt: next });
+      item.updatedAt = next;
+    }
+    document.versions.unshift(version);
+    if (!replacement) documents.push(document);
+    Object.assign(row, { closingReviewRequired: row.closingReviewRequired || !document.checklistItemId, updatedAt: next, updatedByUserId: actorId });
+    event(bundle, action, ["closingDocuments"], now);
+    save(bundle, started, action);
+  });
+  return readPreviewDocumentCenter(id);
+}
+
+function packetAgent(bundle) {
+  return SAMPLE_ACTOR.role === "agent" && SAMPLE_ACTOR.userId === bundle.row.agentUserId;
+}
+function checkedPacket(bundle) {
+  if (closingReviewPilot() !== BUYER_DOCUMENTS_PILOT || !bundle.closingPacket) fail("not_found", 404);
+  if (!packetAgent(bundle) && !canReviewTransactionClosings(SAMPLE_ACTOR.role)) fail("forbidden", 403);
+  return bundle.closingPacket;
+}
+function packetStatus(bundle) {
+  const packet = checkedPacket(bundle), current = packet.versions[0], round = bundle.closingReviewRounds?.[0];
+  const feedback = packet.feedbackHistory[0] ?? null;
+  const needsReplacement = feedback?.reviewId === round?.id && feedback?.versionId === current.id;
+  const status = currentReviewStatus(bundle), active = bundle.row.stage === "closing_prep";
+  return {
+    packet, current, round, feedback, status, needsReplacement,
+    canReturn: active && canReviewTransactionClosings(SAMPLE_ACTOR.role) && status === "pending" && round?.packetVersionId === current.id,
+    canReplace: active && packetAgent(bundle) && status === "returned" && needsReplacement,
+    canResubmit: active && packetAgent(bundle) && ["returned", "needs_resubmission"].includes(status) && !needsReplacement && !reviewChecklistError(bundle),
+    canApprove: active && canReviewTransactionClosings(SAMPLE_ACTOR.role) && status === "pending" && round?.packetVersionId === current.id && !needsReplacement && !reviewChecklistError(bundle),
+  };
+}
+export function readPreviewClosingPacket(id) {
+  const bundle = load(id), row = bundle.row;
+  const { packet, current, round, feedback, status, canReturn, canReplace, canResubmit, canApprove } = packetStatus(bundle);
+  return {
+    transactionId: previewTransactionPublicId(row.id), address: [row.addressLine1, row.city].filter(Boolean).join(", "),
+    clientName: bundle.parties.find(party => party.isPrimary)?.displayName ?? "", mlsNumber: row.mlsNumber,
+    actualClosingDate: round?.actualClosingDate ?? null, scheduledClosingDate: row.closingDate, closedDate: row.closedDate ?? null,
+    stage: row.stage, status, reviewId: round?.id ?? null, updatedAt: row.updatedAt,
+    canReturn, canReplace, canResubmit, canApprove,
+    document: {
+      id: packet.id, label: packet.label, currentVersionId: current.id, submittedVersionId: round?.packetVersionId ?? null,
+      versions: packet.versions.map(({ bytes, ...version }) => version), feedback, feedbackHistory: packet.feedbackHistory,
+    },
+  };
+}
+export function downloadPreviewClosingPacketVersion(id, versionId) {
+  const version = checkedPacket(load(id)).versions.find(version => version.id === versionId);
+  if (!version) fail("not_found", 404);
+  return new Response(version.bytes, { headers: {
+    "Content-Type": version.contentType, "Content-Length": String(version.sizeBytes), "Cache-Control": "private, no-store",
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(version.filename)}`, "X-Content-Type-Options": "nosniff",
+  } });
+}
+export async function mutatePreviewClosingPacket(id, input, file, now = new Date()) {
+  const opening = load(id);
+  checkedPacket(opening);
+  if (!input || typeof input !== "object" || Array.isArray(input)) fail("invalid_closing_packet");
+  if (input.action !== "replace" && input.action !== "replaceSample") {
+    const { versionId, ...decision } = input;
+    if (!["return", "submit", "approve"].includes(decision.action) ||
+        (decision.action === "submit" ? versionId !== undefined : !packetVersionIdSchema.safeParse(versionId).success)) fail("invalid_closing_packet");
+    await mutatePreviewClosingReview(id, decision, now, { versionId });
+    return readPreviewClosingPacket(id);
+  }
+
+  if (!packetAgent(opening)) fail("forbidden", 403);
+  const actorId = SAMPLE_ACTOR.userId;
+  const parsed = packetReplacementSchema.safeParse(input);
+  if (!parsed.success) fail("invalid_closing_packet");
+  const value = parsed.data;
+  let bytes, filename;
+  if (value.action === "replaceSample") {
+    ({ bytes, filename } = samplePacketReplacement());
+  } else {
+    if (!file || typeof file.arrayBuffer !== "function" || !file.size) fail("invalid_attachment");
+    if (file.size > MAX_TRANSACTION_ATTACHMENT_BYTES) fail("file_too_large", 413);
+    bytes = new Uint8Array(await file.arrayBuffer());
+    if (detectTransactionAttachment(bytes)?.contentType !== "application/pdf") fail("invalid_attachment");
+    filename = normalizeTransactionAttachmentFilename(file.name, "pdf");
+  }
+  const action = "replace_packet_document", sha256 = await digest(bytes);
+  await serialized(async () => {
+    if (actorId !== SAMPLE_ACTOR.userId) fail("forbidden", 403);
+    const started = await begin(id, { ...value, filename, sha256 }, action);
+    if (actorId !== SAMPLE_ACTOR.userId) fail("forbidden", 403);
+    if (started.repeated) return;
+    const bundle = load(id), row = bundle.row;
+    if (!packetAgent(bundle)) fail("forbidden", 403);
+    revision(row.updatedAt, value.expectedUpdatedAt);
+    const { packet, current, feedback, canReplace } = packetStatus(bundle);
+    if (!canReplace) fail("closing_review_not_available", 409);
+    if (feedback.versionId !== value.versionId) fail("packet_version_changed", 409);
+    if (samePacketBytes(current.bytes, bytes)) fail("packet_replacement_unchanged", 409);
+    if (packet.versions.length >= 10) fail("packet_version_limit", 409);
+
+    const item = bundle.checklist.find(item => item.templateKey === "buyer.final-file");
+    if (!item) fail("checklist_not_ready", 409);
+    const next = nextSampleRevision(row.updatedAt), sample = findPacketSample(bytes);
+    const replacement = {
+      id: crypto.randomUUID(), number: current.number + 1, filename, contentType: "application/pdf", sizeBytes: bytes.length,
+      uploadedAt: now.toISOString(), uploadedBy: previewAgentName(actorId), bytes,
+      ...(sample ? { previewUrl: sample.previewUrl, previewDescription: sample.previewDescription } : {}),
+    };
+    packet.versions.unshift(replacement);
+    item.attachments = [...item.attachments.filter(file => file.id !== current.id), packetChecklistAttachment(replacement, item.id, next)];
+    item.updatedAt = next;
+    Object.assign(row, { updatedAt: next, updatedByUserId: actorId });
+    event(bundle, action, ["attachments"], now, { packetVersionId: replacement.id });
+    save(bundle, started, action);
+  });
+  return readPreviewClosingPacket(id);
+}
+
+export function mutatePreviewClosingReview(id, input, now = new Date(), packetDecision) {
   writeMode(id);
   const parsed = closingReviewMutationSchema.safeParse(input);
   if (!parsed.success) {
@@ -170,7 +356,7 @@ export function mutatePreviewClosingReview(id, input, now = new Date()) {
   if (SAMPLE_ACTOR.role === "member" || value.action !== "submit" && !canReviewTransactionClosings(SAMPLE_ACTOR.role)) fail("forbidden", 403);
   if (value.action !== "return" && !isActualClosingDate(value.actualClosingDate, now)) fail("invalid_actual_closing_date");
   return serialized(async () => {
-    const started = await begin(id, value, action);
+    const started = await begin(id, packetDecision ? { ...value, packetVersionId: packetDecision.versionId ?? null } : value, action);
     if (actorId !== SAMPLE_ACTOR.userId) fail("forbidden", 403);
     if (started.repeated) return workspace(started.repeated, 1, now);
     const bundle = load(id), row = bundle.row;
@@ -181,6 +367,20 @@ export function mutatePreviewClosingReview(id, input, now = new Date()) {
     const next = nextSampleRevision(row.updatedAt);
     const actorName = previewAgentName(actorId);
     const stamp = now.toISOString();
+    let packetState;
+    if (bundle.closingPacket) {
+      if (!packetDecision) fail("packet_review_required", 409);
+      packetState = packetStatus(bundle);
+      if (value.action === "submit") {
+        if (!packetAgent(bundle)) fail("forbidden", 403);
+        if (packetState.needsReplacement) fail("packet_replacement_required", 409);
+        if (!packetState.canResubmit) fail("closing_review_not_available", 409);
+      } else if (packetDecision.versionId !== packetState.round?.packetVersionId || packetDecision.versionId !== packetState.current.id) {
+        fail("packet_version_changed", 409);
+      } else if (value.action === "approve" && packetState.needsReplacement) {
+        fail("packet_replacement_required", 409);
+      }
+    }
     const requireChecklist = () => {
       const blocker = reviewChecklistError(bundle);
       if (blocker) fail(blocker, 409);
@@ -188,17 +388,21 @@ export function mutatePreviewClosingReview(id, input, now = new Date()) {
     const completesClosing = value.action === "approve";
     if (value.action === "submit") {
       if (status === "pending" || status === "approved") fail("closing_review_not_available", 409);
+      if (previewClosingDocumentsNeedReplacement(bundle)) fail("closing_documents_need_replacement", 409);
       requireChecklist();
       const round = {
         id: crypto.randomUUID(), submittedAt: stamp, submittedByName: actorName, submissionNote: value.note || "",
         actualClosingDate: value.actualClosingDate,
         acknowledgementVersion: value.closeAcknowledgement.version, acknowledgedAt: stamp,
         status: "pending", decidedAt: null, decidedByName: null, reason: null, fileRevision: next,
+        ...(packetState ? { packetVersionId: packetState.current.id } : {}),
+        documentVersionIds: previewClosingDocumentSnapshot(bundle),
       };
       bundle.closingReviewRounds = [round, ...(bundle.closingReviewRounds || [])];
     } else {
       const round = bundle.closingReviewRounds?.[0];
       if (status !== "pending" || round.id !== value.reviewId) fail("closing_review_not_available", 409);
+      if (value.action === "return" && value.documentVersionIds?.some(id => !round.documentVersionIds?.includes(id))) fail("invalid_closing_review");
       if (completesClosing) {
         if (round.actualClosingDate !== value.actualClosingDate) fail("actual_closing_date_changed", 409);
         requireChecklist();
@@ -207,6 +411,12 @@ export function mutatePreviewClosingReview(id, input, now = new Date()) {
         status: value.action === "return" ? "returned" : "approved",
         decidedAt: stamp, decidedByName: actorName, reason: value.reason || null, fileRevision: next,
       });
+      if (value.action === "return") round.returnedDocumentIds = value.documentVersionIds ?? [];
+      if (packetState && value.action === "return") {
+        packetState.packet.feedbackHistory.unshift({
+          reviewId: round.id, versionId: packetState.current.id, reason: value.reason, requestedAt: stamp, requestedBy: actorName,
+        });
+      }
     }
     Object.assign(row, { updatedAt: next, updatedByUserId: actorId });
     event(bundle, action, value.action === "submit" ? ["closingReview", "closeAcknowledgement"] : ["closingReview"], now);

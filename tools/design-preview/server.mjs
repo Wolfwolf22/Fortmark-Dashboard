@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { preparePdfViewerAssets } from "../../scripts/prepare-pdf-viewer.mjs";
 
 const folder = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(folder, "../..");
@@ -72,8 +73,9 @@ function responsiveHtml(width, height, view, scenario) {
   document.getElementById('return-top').addEventListener('click',function(){document.querySelector('iframe').contentWindow.scrollTo(0,0);window.scrollTo(0,0)})
   </script></body></html>`;
 }
-const mime = { ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".map": "application/json" };
+const mime = { ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".map": "application/json", ".wasm": "application/wasm" };
 
+preparePdfViewerAssets(path.join(dist, "pdfjs"));
 if (process.env.PREVIEW_DEFER_BUILD !== "1") await compile();
 createServer(async (request, response) => {
   try {

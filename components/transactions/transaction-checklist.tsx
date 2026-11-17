@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, ClipboardCheck, RotateCcw, Paperclip,Info,Pencil } from "lucide-react";
+import { ArrowUpRight, Check, ClipboardCheck, RotateCcw, Paperclip,Info,Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -17,6 +17,7 @@ import { transactionAttempt, transactionFailure, transactionSaveAllowed, transac
 import { cn } from "@/lib/utils";
 import { DEFAULT_CHECKLIST_HELP } from "@/lib/transactions/checklist-domain";
 import { Tooltip,TooltipTrigger,TooltipContent } from "@/components/ui/tooltip";
+import { checklistItemAnchor } from "./broker-attention-navigation";
 
 export function formatChecklistCompletion(value: string): string {
   return new Date(value).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
@@ -24,11 +25,36 @@ export function formatChecklistCompletion(value: string): string {
 export function checklistActionAvailable(item: TransactionChecklistItem | undefined, action: "complete" | "reopen"): boolean {
   return Boolean(item && (action === "complete" ? !item.completedAt && (!item.attachmentRequired || item.attachments.length > 0) : item.completedAt));
 }
-export function TransactionChecklistCard({ workspace, canEdit, onReview, onFiles,onHelp }: {
+function ChecklistFileActions({ item, canEdit, onFiles, onDocuments }: {
+  item: TransactionChecklistItem;
+  canEdit: boolean;
+  onFiles: (item: TransactionChecklistItem) => void;
+  onDocuments?: (item: TransactionChecklistItem) => void;
+}) {
+  const count = item.attachments.length;
+  return (
+    <div className="-ml-2 mt-1 flex flex-wrap items-center gap-x-1">
+      {onDocuments && count > 0 && (
+        <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={() => onDocuments(item)}>
+          <Paperclip aria-hidden className="h-3.5 w-3.5" />View {count} {count === 1 ? "file" : "files"}<ArrowUpRight aria-hidden className="h-3.5 w-3.5" />
+        </Button>
+      )}
+      {(!onDocuments || canEdit) && (
+        <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={() => onFiles(item)} aria-label={`Files for ${item.label}`}>
+          {(!onDocuments || !count) && <Paperclip aria-hidden className="h-3.5 w-3.5" />}
+          {onDocuments ? count ? "Manage files" : "Attach files" : `Files (${count})`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function TransactionChecklistCard({ workspace, canEdit, onReview, onFiles, onDocuments, onHelp }: {
   workspace: TransactionWorkspace;
   canEdit: boolean;
   onReview: (item: TransactionChecklistItem, action: "complete" | "reopen") => void;
   onFiles: (item: TransactionChecklistItem) => void;
+  onDocuments?: (item: TransactionChecklistItem) => void;
   onHelp?: (item:TransactionChecklistItem)=>void;
 }) {
   const { checklist, transaction } = workspace;
@@ -59,9 +85,9 @@ export function TransactionChecklistCard({ workspace, canEdit, onReview, onFiles
             <span className="flex min-w-0 items-center gap-2"><span aria-hidden="true" className="inline-block text-muted-foreground transition-transform group-open:rotate-90">›</span><span className="font-semibold">{TRANSACTION_STAGE_LABELS[stage]}</span>{current && <Badge variant="muted">Current</Badge>}</span>
             <span className="text-xs text-muted-foreground tabular">{complete} / {required.length} required</span>
           </summary>
-          <ul className="space-y-3 pb-4 pt-1">{items.map(item => <li key={item.id} className="flex min-w-0 items-start gap-3 rounded-panel border border-border/70 p-3">
+          <ul className="space-y-3 pb-4 pt-1">{items.map(item => <li key={item.id} id={checklistItemAnchor(item.id)} tabIndex={-1} className="flex min-w-0 scroll-mt-28 items-start gap-3 rounded-panel border border-border/70 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span aria-hidden="true" className={cn("mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border", checklistItemSatisfied(item) ? "border-primary bg-primary text-primary-foreground" : "border-input")} >{checklistItemSatisfied(item) && <Check className="h-3 w-3" />}</span>
-            <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium leading-relaxed [overflow-wrap:anywhere]">{item.label}<Tooltip><TooltipTrigger asChild><button type="button" className="ml-2 inline-flex min-h-8 min-w-8 items-center justify-center align-middle text-muted-foreground" aria-label={`Guidance: ${item.label}`}><Info aria-hidden className="h-3.5 w-3.5"/></button></TooltipTrigger><TooltipContent className="max-w-sm whitespace-pre-wrap p-3 text-xs font-normal leading-relaxed">{item.helpText||DEFAULT_CHECKLIST_HELP[item.templateKey]||"Review and record the supporting work for this checklist item."}</TooltipContent></Tooltip>{workspace.workflow?.canManageHelp&&onHelp&&<Button type="button" size="icon" variant="ghost" className="h-8 w-8 align-middle" aria-label={`Edit guidance: ${item.label}`} onClick={()=>onHelp(item)}><Pencil aria-hidden className="h-3 w-3"/></Button>}</p><div className="mt-1 flex flex-wrap items-center gap-2"><p className="text-[11px] text-muted-foreground">{item.required ? "Required" : "Optional"}</p>{item.attachmentRequired&&<Badge variant="outline">File required</Badge>}</div><Button type="button" variant="ghost" size="sm" className="-ml-2 mt-1 min-h-11" onClick={()=>onFiles(item)} aria-label={`Files for ${item.label}`}><Paperclip aria-hidden className="h-3.5 w-3.5"/>Files ({item.attachments.length})</Button>{item.attachments.length>0&&<p className="line-clamp-2 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.attachments.map(file=>file.filename).join(" · ")}</p>}{!item.completedAt&&item.attachmentRequired&&!item.attachments.length&&<p className="mt-1 text-xs text-muted-foreground">Add the required file before completing this item.</p>}{item.completedAt && <p className="mt-1 text-xs text-muted-foreground tabular">Completed {formatChecklistCompletion(item.completedAt)}</p>}</div>
+            <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium leading-relaxed [overflow-wrap:anywhere]">{item.label}<Tooltip><TooltipTrigger asChild><button type="button" className="ml-2 inline-flex min-h-8 min-w-8 items-center justify-center align-middle text-muted-foreground" aria-label={`Guidance: ${item.label}`}><Info aria-hidden className="h-3.5 w-3.5"/></button></TooltipTrigger><TooltipContent className="max-w-sm whitespace-pre-wrap p-3 text-xs font-normal leading-relaxed">{item.helpText||DEFAULT_CHECKLIST_HELP[item.templateKey]||"Review and record the supporting work for this checklist item."}</TooltipContent></Tooltip>{workspace.workflow?.canManageHelp&&onHelp&&<Button type="button" size="icon" variant="ghost" className="h-8 w-8 align-middle" aria-label={`Edit guidance: ${item.label}`} onClick={()=>onHelp(item)}><Pencil aria-hidden className="h-3 w-3"/></Button>}</p><div className="mt-1 flex flex-wrap items-center gap-2"><p className="text-[11px] text-muted-foreground">{item.required ? "Required" : "Optional"}</p>{item.attachmentRequired&&<Badge variant="outline">File required</Badge>}</div><ChecklistFileActions item={item} canEdit={canEdit} onFiles={onFiles} onDocuments={onDocuments}/>{!onDocuments&&item.attachments.length>0&&<p className="line-clamp-2 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.attachments.map(file=>file.filename).join(" · ")}</p>}{!item.completedAt&&item.attachmentRequired&&!item.attachments.length&&<p className="mt-1 text-xs text-muted-foreground">Add the required file before completing this item.</p>}{item.completedAt && <p className="mt-1 text-xs text-muted-foreground tabular">Completed {formatChecklistCompletion(item.completedAt)}</p>}</div>
             {canEdit && <Button type="button" variant={item.completedAt ? "ghost" : "outline"} size="sm" className="min-h-11 min-w-11 shrink-0 self-start" disabled={!item.completedAt&&!checklistActionAvailable(item,"complete")} onClick={() => onReview(item, item.completedAt ? "reopen" : "complete")} aria-label={`${item.completedAt ? "Reopen" : "Complete"}: ${item.label}`}>{item.completedAt ? <><RotateCcw aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden sm:inline">Reopen</span></> : "Complete"}</Button>}
           </li>)}</ul>
         </details>;

@@ -13,7 +13,7 @@ export function invalidAppExports(root) {
   function walk(path){for(const entry of readdirSync(path,{withFileTypes:true})){const file=join(path,entry.name);if(entry.isDirectory())walk(file);else if(/^(?:page|layout)\.[jt]sx?$/.test(entry.name)){const source=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);for(const node of source.statements){let names=[];if(ts.isExportDeclaration(node)&&!node.isTypeOnly)names=node.exportClause&&ts.isNamedExports(node.exportClause)?node.exportClause.elements.filter(e=>!e.isTypeOnly).map(e=>e.name.text):['*'];else if(ts.canHaveModifiers(node)){const modifiers=ts.getModifiers(node)||[];if(modifiers.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)&&!modifiers.some(m=>m.kind===ts.SyntaxKind.DefaultKeyword))names=ts.isVariableStatement(node)?node.declarationList.declarations.map(d=>d.name.getText(source)):ts.isFunctionDeclaration(node)||ts.isClassDeclaration(node)?[node.name?.text]:[];}for(const name of names)if(name&&name!=='default'&&!allowed.has(name))invalid.push({path:relative(root,file),name});}}}}
   if(existsSync(join(root,'app')))walk(join(root,'app'));return invalid;
 }
-const excluded = name => name.startsWith('.env') || ['.git','.vercel','.next','node_modules','dist','.auth','.cache','test-results','playwright-report','blob-report'].includes(name) || /\.(?:pem|key|p12|tsbuildinfo)$/.test(name);
+const excluded = name => name.startsWith('.env') || ['.git','.vercel','.next','node_modules','dist','.auth','.cache','test-results','playwright-report','blob-report','pdfjs'].includes(name) || /\.(?:pem|key|p12|tsbuildinfo)$/.test(name);
 export function isolatedBuildEnv(guardFile, temporaryRoot) {
   return { PATH: `${dirname(process.execPath)}${delimiter}/usr/bin${delimiter}/bin`, TMPDIR: temporaryRoot, NODE_ENV:'production', NEXT_TELEMETRY_DISABLED:'1', CI:'1', NODE_OPTIONS:`--require=${guardFile}`,FM_ISOLATED_BUILD_NETWORK_LOG:join(temporaryRoot,'network-attempts.log'),
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: `pk_test_${Buffer.from('clerk.build.invalid$').toString('base64')}`, CLERK_SECRET_KEY:'sk_test_isolated_build_not_a_credential', NEXT_PUBLIC_APP_URL:'https://build.invalid',
@@ -51,6 +51,9 @@ export async function runIsolatedBuild(sourceRoot=resolve(dirname(fileURLToPath(
   const guard=join(snapshot,'scripts','isolated-build-network-guard.cjs'),env=isolatedBuildEnv(guard,temporary);
   console.log('[isolated-build] Environment allowlisted; synthetic auth keys; all data/provider flags off; network denied.');
   await command(process.execPath,[join(snapshot,'scripts','clerk-loader-patch.mjs')],snapshot,env,join(temporary,'prebuild.log'));
+  await command(process.execPath,[join(snapshot,'scripts','prepare-pdf-viewer.mjs')],snapshot,env,join(temporary,'pdf-viewer-assets.log'));
+  const pdfVersion=JSON.parse(readFileSync(join(snapshot,'node_modules','pdfjs-dist','package.json'),'utf8')).version;
+  if(!existsSync(join(snapshot,'public','pdfjs',pdfVersion,'pdf.worker.min.js')))throw Error('The versioned PDF viewer worker is missing from the build.');
   await command(process.execPath,[join(snapshot,'node_modules','next','dist','bin','next'),'build'],snapshot,env,join(temporary,'build.log'));
   if(existsSync(env.FM_ISOLATED_BUILD_NETWORK_LOG)&&readFileSync(env.FM_ISOLATED_BUILD_NETWORK_LOG,'utf8').trim())throw Error(`Build attempted blocked network I/O; see ${env.FM_ISOLATED_BUILD_NETWORK_LOG}`);
   const runtimeFiles=manifest.files.filter(file=>/^(?:app|components|lib|public)\//.test(file.path)||/^(?:middleware\.|next\.config\.|postcss\.config\.|tailwind\.config\.)/.test(file.path));

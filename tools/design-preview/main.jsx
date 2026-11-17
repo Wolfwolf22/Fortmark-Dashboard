@@ -26,9 +26,13 @@ import PropertyListsPage from "@/app/(app)/property-lists/page";
 import ShowingsPage from "@/app/(app)/showings/page";
 import ShowingToursPage from "@/app/(app)/showing-tours/page";
 import CalendarPage from "@/app/(app)/calendar/page";
+import BuyerClosingPacket from "./buyer-closing-packet";
+import { BUYER_PACKET_DOCUMENTS, sampleChecklistClosingPdfs } from "./buyer-packet-documents.mjs";
 import { PREVIEW_WRITE_EVENT } from "./read-only.mjs";
 import { sampleImportCsv } from "./import-merge-fixtures.mjs";
-import { BROKER_REVIEW_PATH, closingReviewPilot, closingReviewPilots, SAMPLE_REVIEW_FILENAME, sampleListingReviewEvidence, startsAtBrokerReview } from "./listing-review-fixture.mjs";
+import {
+  BROKER_ATTENTION_PILOT, BROKER_REVIEW_PATH, BUYER_DOCUMENTS_PILOT, closingReviewPilot, closingReviewPilots, startsAtBrokerReview,
+} from "./listing-review-fixture.mjs";
 import { setPreviewReviewRole } from "./sample-session.mjs";
 
 const initialReviewRole = startsAtBrokerReview() ? "broker" : "agent";
@@ -52,6 +56,8 @@ function DesignSystem() {
 
 function Content({ roleLabel }) {
   const route = usePathname();
+  const packetRoute = route === "/documents" || route === "/transactions/sample-buyer-documents" || route === `/transactions/${BUYER_DOCUMENTS_PILOT.id}`;
+  if (packetRoute && closingReviewPilot() === BUYER_DOCUMENTS_PILOT) return <BuyerClosingPacket transactionId={BUYER_DOCUMENTS_PILOT.id} />;
   if (route === "/") return <HomeMetricsProvider><HomeHero greetingName="Sample" roleLabel={roleLabel} /><BentoGrid /></HomeMetricsProvider>;
   if (route === "/listings") return <ListingsPage />;
   if (route.startsWith("/listings/")) return <ListingDetailPage />;
@@ -73,6 +79,8 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
   const scenario = new URLSearchParams(window.location.search).get("scenario") || "records";
   const interactive = scenario === "interactive";
   const pilot = closingReviewPilot();
+  const buyerDocuments = pilot === BUYER_DOCUMENTS_PILOT;
+  const brokerAttention = pilot === BROKER_ATTENTION_PILOT;
   const [writeBlocked, setWriteBlocked] = React.useState(false);
   React.useEffect(() => {
     const blocked = () => setWriteBlocked(true);
@@ -89,16 +97,19 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
       {route === "/showing-tours" && <PreviewLink href="/showing-tours?tour=86000000-0000-4000-8000-000000000001" className="font-semibold text-foreground underline underline-offset-4">Saturday buyer tour</PreviewLink>}
       {route === "/contacts" && <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(sampleImportCsv)}`} download="fortmark-synthetic-contacts.csv" className="font-semibold text-foreground underline underline-offset-4">Sample CSV</a>}
       {interactive && <button type="button" className="font-semibold text-foreground underline underline-offset-4" onClick={() => window.location.reload()}>Reset samples</button>}
-      {transactionsRoute && interactive && !pilot && closingReviewPilots.map(example => <a key={example.key} href={`/preview?view=${encodeURIComponent(example.path)}&scenario=interactive&pilot=${example.key}`} className="font-semibold text-foreground underline underline-offset-4">{example.label} review pilot</a>)}
-      {pilot && <PreviewLink href={pilot.path} className="font-semibold text-foreground underline underline-offset-4">Pilot transaction</PreviewLink>}
+      {transactionsRoute && interactive && !pilot && [...closingReviewPilots, BROKER_ATTENTION_PILOT].map(example => {
+        const startsWithBroker = example === BUYER_DOCUMENTS_PILOT || example === BROKER_ATTENTION_PILOT;
+        return <a key={example.key} href={`/preview?view=${encodeURIComponent(example.path)}&scenario=interactive&pilot=${example.key}${startsWithBroker ? "&start=broker" : ""}${example.checklistDocuments ? "#document-center" : ""}`} className="font-semibold text-foreground underline underline-offset-4">{startsWithBroker || example.checklistDocuments ? example.label : `${example.label} review pilot`}</a>;
+      })}
+      {pilot && !brokerAttention && <PreviewLink href={pilot.path} className="font-semibold text-foreground underline underline-offset-4">{buyerDocuments ? "Document Center" : "Pilot transaction"}</PreviewLink>}
       {pilot && <Button type="button" size="sm" variant="outline" onClick={() => {
         if (reviewRole !== "admin") onReviewRoleChange("broker");
-        router.push(BROKER_REVIEW_PATH);
+        router.push(brokerAttention ? BROKER_ATTENTION_PILOT.path : BROKER_REVIEW_PATH);
       }}>Open broker view</Button>}
       {pilot && <label className="ml-2 flex items-center gap-2">
         Preview role
         <select aria-label="Preview role" value={reviewRole} className="rounded border border-input bg-card px-2 py-1 text-foreground" onChange={event => onReviewRoleChange(event.target.value)}>
-          <option value="agent">Agent</option>
+          <option value="agent">{buyerDocuments ? "Mock Agent" : "Agent"}</option>
           <option value="broker">Broker</option>
           <option value="admin">Admin</option>
         </select>
@@ -121,10 +132,25 @@ function PreviewControls({ reviewRole, onReviewRoleChange }) {
         </select>
       </label>}
     </div>
-    {pilot && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
+    {pilot?.checklistDocuments && <section aria-label="Checklist file sample" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
+      <span>The final checklist item already has a sample settlement PDF.</span>
+      <PreviewLink href={`${pilot.path}#transaction-checklist`} className="font-semibold text-foreground underline underline-offset-4">Go to stage checklist</PreviewLink>
+      {sampleChecklistClosingPdfs(pilot.side).map((file, index) => (
+        <a key={file.filename} href={`data:application/pdf,${encodeURIComponent(file.text)}`} download={file.filename} className="font-semibold text-foreground underline underline-offset-4">
+          {index ? "Revised sample PDF" : "Original sample PDF"}
+        </a>
+      ))}
+    </section>}
+    {pilot && !brokerAttention && !buyerDocuments && !pilot.checklistDocuments && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
       {reviewRole === "agent" ? "Complete the checklist, enter the actual closing date, and acknowledge the sample closing terms to submit."
         : "Review the agent’s actual closing date before accepting and closing the file. Switch to Agent to address returns."}{" "}
-      <a href={`data:application/pdf,${encodeURIComponent(sampleListingReviewEvidence())}`} download={SAMPLE_REVIEW_FILENAME} className="font-semibold text-foreground underline underline-offset-4">Sample closing statement</a>
+      <span className="inline-flex flex-wrap gap-x-2">
+        {BUYER_PACKET_DOCUMENTS.map((file, index) => (
+          <a key={file.filename} href={`data:application/pdf,${encodeURIComponent(file.text)}`} download={file.filename} className="font-semibold text-foreground underline underline-offset-4">
+            {index ? "Revised sample PDF" : "Original sample PDF"}
+          </a>
+        ))}
+      </span>
     </p>}
     {interactive && !pilot && <p role="status" className="border-b border-border bg-card px-4 py-2 text-center text-xs leading-relaxed text-muted-foreground">
       Contact stages, next actions, needs, client information, property lists, showings, saved tours, transactions, personal calendar items, color labels, calendar reschedules, CSV import and duplicate merges can save these synthetic samples. Other writes remain blocked. Reload or Reset samples discards every change.
@@ -147,7 +173,7 @@ function Preview() {
   const [reviewRole, setReviewRole] = React.useState(initialReviewRole);
   const pilot = closingReviewPilot();
   const role = pilot ? { agent: "Agent", broker: "Broker", admin: "Admin" }[reviewRole] : "Admin";
-  const name = pilot ? `Sample ${role}` : "Sample Agent";
+  const name = pilot === BUYER_DOCUMENTS_PILOT && reviewRole === "agent" ? "Mock Agent" : pilot ? `Sample ${role}` : "Sample Agent";
   const user = { name, email: null, imageUrl: null, role };
   const profile = { editable: true, display: { displayName: name, roleLabel: role, licenseLabel: null, imageUrl: null, completion: 100 } };
   function changeReviewRole(nextRole) {

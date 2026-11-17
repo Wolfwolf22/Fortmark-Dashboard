@@ -1,11 +1,14 @@
 import { parseTransactionFilters } from "../../lib/transactions/filters.ts";
 import { readTransactionWorkspaceQuery } from "../../lib/transactions/workspace-domain.ts";
 import { listPreviewTransactions, getPreviewTransaction, getPreviewTransactionWorkspace, createPreviewTransaction, changePreviewTransactionStage, updatePreviewTransactionWorkspace, mutatePreviewTransactionDeadline, mutatePreviewTransactionChecklist, mutatePreviewTransactionWorkflow, readPreviewBrokerReviewQueue, mutatePreviewClosingReview } from "./transaction-model.mjs";
+import { readPreviewClosingPacket, mutatePreviewClosingPacket, downloadPreviewClosingPacketVersion } from "./transaction-model.mjs";
+import { readPreviewDocumentCenter, downloadPreviewClosingDocument, uploadPreviewClosingDocument } from "./transaction-model.mjs";
 import { transactionOperationsTransport } from "./transaction-operations-transport.mjs";
 import { vendorDetailTransport } from "./vendor-detail-transport.mjs";
 import { transactionPropertyTransport } from "./transaction-property-transport.mjs";
 import { transactionTourTransport } from "./transaction-tour-transport.mjs";
 import { readPreviewChecklistTemplate, publishPreviewChecklistTemplate } from "./checklist-template.mjs";
+import { readPreviewBrokerAttention } from "./broker-attention-model.mjs";
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json","Cache-Control":"private, no-store" } });
 export async function transactionTransport(path, url, input, init = {}) {
   const tours=await transactionTourTransport(path,url,input,init);if(tours)return tours;
@@ -16,6 +19,51 @@ export async function transactionTransport(path, url, input, init = {}) {
   const method = (init.method || (typeof input === "object" && input.method) || "GET").toUpperCase();
   try {
     if (path === "/api/transactions/source" && method === "GET") return json({ source: "db" });
+    if (path === "/api/transactions/broker-attention") {
+      if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
+      if (url.search) return json({ error: "invalid_transaction" }, 400);
+      return json(readPreviewBrokerAttention());
+    }
+    const documents = /^\/api\/transactions\/([^/]+)\/documents(?:\/versions\/([^/]+))?$/.exec(path);
+    if (documents) {
+      if (url.search) return json({ error: "invalid_attachment" }, 400);
+      const id = decodeURIComponent(documents[1]);
+      if (method === "GET") return documents[2] ? downloadPreviewClosingDocument(id, decodeURIComponent(documents[2])) : json(readPreviewDocumentCenter(id));
+      if (method !== "POST" || documents[2]) return json({ error: "method_not_allowed" }, 405);
+      let form;
+      try { form = init.body instanceof FormData ? init.body : input instanceof Request ? await input.formData() : null; }
+      catch { return json({ error: "invalid_attachment" }, 400); }
+      const keys = form ? [...form.keys()] : [];
+      if (keys.length !== 4 || new Set(keys).size !== 4) return json({ error: "invalid_attachment" }, 400);
+      const { file, ...fields } = Object.fromEntries(form.entries());
+      return json(await uploadPreviewClosingDocument(id, fields, file));
+    }
+    const packet = /^\/api\/transactions\/([^/]+)\/closing-packet(?:\/versions\/([^/]+))?$/.exec(path);
+    if (packet) {
+      if (url.search) return json({ error: "invalid_closing_packet" }, 400);
+      const id = decodeURIComponent(packet[1]);
+      if (method === "GET") return packet[2]
+        ? downloadPreviewClosingPacketVersion(id, decodeURIComponent(packet[2]))
+        : json(readPreviewClosingPacket(id));
+      if (method !== "POST" || packet[2]) return json({ error: "method_not_allowed" }, 405);
+      let form = init.body instanceof FormData ? init.body : null;
+      if (!form && input instanceof Request && input.headers.get("content-type")?.startsWith("multipart/form-data")) {
+        try { form = await input.formData(); } catch { return json({ error: "invalid_closing_packet" }, 400); }
+      }
+      if (form) {
+        const keys = ["action", "expectedUpdatedAt", "requestId", "versionId", "file"];
+        if (form.get("action") !== "replace" || [...form.keys()].some(key => !keys.includes(key)) || keys.some(key => form.getAll(key).length !== 1)) {
+          return json({ error: "invalid_closing_packet" }, 400);
+        }
+        const { file, ...mutation } = Object.fromEntries(form.entries());
+        return json(await mutatePreviewClosingPacket(id, mutation, file));
+      }
+      const raw = init.body === undefined && input instanceof Request ? await input.text() : init.body;
+      if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 65536) return json({ error: "invalid_closing_packet" }, 400);
+      let body;
+      try { body = JSON.parse(raw); } catch { return json({ error: "invalid_closing_packet" }, 400); }
+      return json(await mutatePreviewClosingPacket(id, body));
+    }
     const route = /^\/api\/transactions\/([^/]+)(?:\/(workspace|deadlines|checklist|stage|workflow|closing-review))?$/.exec(path);
     const checklistSide = /^\/api\/transactions\/setup\/(listing|buyer)-checklist$/.exec(path)?.[1];
     const brokerQueue = path === "/api/transactions/broker-review";

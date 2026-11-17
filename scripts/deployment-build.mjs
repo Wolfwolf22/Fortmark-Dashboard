@@ -53,6 +53,7 @@ export async function runDeploymentBuild({ env = process.env, spawn = spawnChild
     // Preserve migrate.mjs's existing preview/local guards, rather than replacing their policy here.
     await runStep('Migration guard', ['scripts/migrate.mjs'], options);
   }
+  await runStep('PDF viewer assets', ['scripts/prepare-pdf-viewer.mjs'], options);
   await runStep('Next build', ['node_modules/next/dist/bin/next', 'build'], options);
 }
 

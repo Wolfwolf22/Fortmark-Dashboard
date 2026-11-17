@@ -51,7 +51,7 @@ try {
   await status("File in progress");
   check("the agent starts with one checklist item left and no submit or close action",
     await page.getByText("11 of 12 required complete", { exact: true }).isVisible()
-    && !await button("Submit for review", review).count()
+    && !await button("Submit closing packet", review).count()
     && !await button("Close transaction", review).count());
 
   await home();
@@ -74,7 +74,7 @@ try {
   await button(`Complete: ${finalItem}`).click();
   await button("Confirm complete", dialog()).click();
   await status("Ready to submit");
-  await button("Submit for review", review).click();
+  await button("Submit closing packet", review).click();
   check("the agent acknowledges the file before submitting", !await button("Send to broker", dialog()).isEnabled());
   await acknowledge();
   const reviewDay = await closingDateField().getAttribute("max");
@@ -123,7 +123,7 @@ try {
   await button("Confirm upload", dialog()).click();
   await dialog().getByText(SAMPLE_REVIEW_FILENAME, { exact: true }).waitFor();
   await button("Close", dialog()).last().click();
-  await button("Resubmit for review", review).click();
+  await button("Resubmit closing packet", review).click();
   check("resubmission lets the agent correct their previously entered closing date", await closingDateField().inputValue() === firstClosingDate);
   await closingDateField().fill(correctedClosingDate);
   await acknowledge();

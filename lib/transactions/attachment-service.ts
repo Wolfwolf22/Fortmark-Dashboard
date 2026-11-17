@@ -1,7 +1,8 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { auditEvents, dashboardUsers, transactions, transactionChecklistItems, transactionChecklistAttachments, transactionChecklistTemplateSettings, transactionSetupWriteRequests, transactionWriteRequests, transactionEvents, type TransactionRow, type TransactionChecklistItemRow } from "../db/schema.ts";
+import { auditEvents, dashboardUsers, transactions, transactionChecklistItems, transactionChecklistAttachments, transactionChecklistTemplateSettings, transactionSetupWriteRequests, transactionWriteRequests, transactionEvents,
+  transactionClosingReviews, type TransactionRow, type TransactionChecklistItemRow } from "../db/schema.ts";
 import { isRecordId } from "../db/ids.ts";
 import { createPayloadHash, revisionMatches } from "../contacts/reliability.ts";
 import { canSee, canWrite } from "./domain.ts";
@@ -9,8 +10,10 @@ import { isTerminalStage } from "./stages.ts";
 import { getTransactionWorkspace } from "./workspace-service.ts";
 import { visibleTo, transactionWriteLocks, transactionRevisionGuard, transactionWriteReplay, nextTransactionRevision, isTransactionGuardConflict, type TransactionContext, type ServiceResult } from "./service.ts";
 import { DEFAULT_TRANSACTION_CHECKLIST } from "./checklist-domain.ts";
-import { transactionAttachmentUploadSchema, transactionAttachmentRemoveSchema, transactionAttachmentRequirementSchema, checklistAttachmentDefaultSchema, type ChecklistAttachmentDefaults } from "./attachment-domain.ts";
+import { transactionAttachmentUploadSchema, transactionAttachmentRemoveSchema, transactionAttachmentRequirementSchema, checklistAttachmentDefaultSchema, MAX_CHECKLIST_ITEM_ATTACHMENTS, type ChecklistAttachmentDefaults } from "./attachment-domain.ts";
 import { detectTransactionAttachment, normalizeTransactionAttachmentFilename, MAX_TRANSACTION_ATTACHMENT_BYTES } from "./attachment-format.ts";
+import { isClosingReviewSide } from "./closing-review-domain.ts";
+import { closingDocumentCurrentPending, latestReturnedDocumentWithVersion } from "./document-center-service.ts";
 import type { TransactionFileStorage } from "./transaction-file-storage.ts";
 import type { TransactionWorkspace } from "./workspace-domain.ts";
 
@@ -37,6 +40,9 @@ function itemLocks(ctx: TransactionContext, id: string): Write { return ctx.db.s
 function attachmentLocks(ctx: TransactionContext, id: string): Write { return ctx.db.select({ id: transactionChecklistAttachments.id }).from(transactionChecklistAttachments).where(eq(transactionChecklistAttachments.transactionId, id)).orderBy(transactionChecklistAttachments.id).for("update"); }
 function activeAttachments(id: string, itemId: string) { return and(eq(transactionChecklistAttachments.transactionId, id), eq(transactionChecklistAttachments.checklistItemId, itemId), isNull(transactionChecklistAttachments.removedAt)); }
 function activeCountSql(id: string, itemId: string) { return sql`(select count(*) from ${transactionChecklistAttachments} where ${activeAttachments(id, itemId)})`; }
+function pendingClosingReview(ctx: TransactionContext, row: TransactionRow) {
+  return ctx.db.select({ id: transactionClosingReviews.id }).from(transactionClosingReviews).where(closingDocumentCurrentPending(row));
+}
 function history(ctx: TransactionContext, id: string, itemId: string, action: string, now: Date, attachmentId?: string): Write[] { const safe = { action, fields: action === "set_attachment_requirement" ? ["attachmentRequired"] : ["attachments"], checklistItemId: itemId, ...(attachmentId ? { attachmentId } : {}) };
   return [ctx.db.insert(transactionEvents).values({ transactionId: id, actorUserId: ctx.actor.userId, eventType: "transaction_updated", safeMetadata: safe, createdAt: now }), ctx.db.insert(auditEvents).values({ actorUserId: ctx.actor.userId, eventType: "transaction_updated", safeMetadata: { transactionId: id, ...safe }, createdAt: now })]; }
 function touch(ctx: TransactionContext, scope: Scope, expected: string, next: Date): Write[] { return [ctx.db.update(transactions).set({ updatedAt: next, updatedByUserId: ctx.actor.userId }).where(transactionRevisionGuard(ctx, scope.row, expected)), ctx.db.update(transactionChecklistItems).set({ updatedAt: sql`greatest(date_trunc('milliseconds',${transactionChecklistItems.updatedAt})+interval '1 millisecond',${next.toISOString()}::timestamptz)` }).where(eq(transactionChecklistItems.id, scope.item.id))]; }
@@ -58,13 +64,20 @@ export async function uploadTransactionChecklistAttachment(ctx: TransactionConte
   const previous = await replay(ctx, d.requestId, hash, "upload_attachment", now); if (previous) return previous;
   const loaded = await scopeFor(ctx, id, itemId); if (!loaded.ok) return loaded; const scope = loaded.value;
   if (!revisionMatches(scope.row.updatedAt, d.expectedUpdatedAt) || !revisionMatches(scope.item.updatedAt, d.expectedItemUpdatedAt)) return { ok: false, reason: "conflict" };
-  const [count] = await ctx.db.select({ n: sql<number>`count(*)::int` }).from(transactionChecklistAttachments).where(activeAttachments(id, itemId)); if (count.n >= 10) return { ok: false, reason: "attachment_limit" };
+  const linked = isClosingReviewSide(scope.row.side);
+  const pending = linked ? pendingClosingReview(ctx, scope.row) : null;
+  if (pending && (await pending.limit(1)).length) return { ok: false, reason: "document_center_not_available" };
+  const [count] = await ctx.db.select({ n: sql<number>`count(*)::int` }).from(transactionChecklistAttachments).where(activeAttachments(id, itemId)); if (count.n >= MAX_CHECKLIST_ITEM_ATTACHMENTS) return { ok: false, reason: "attachment_limit" };
   if (!storage.enabled) return { ok: false, reason: "attachment_not_configured" };
   const attachmentId = randomUUID(), path = `transaction-files/${id}/${randomUUID()}.${format.extension}`, result = await storage.put(path, file.bytes, format.contentType);
   if (!result.ok) return { ok: false, reason: result.reason === "not_configured" ? "attachment_not_configured" : "attachment_unavailable" };
-  const next = nextTransactionRevision(scope.row, now), guard = sql`${actorGuard(ctx)} and exists(select 1 from ${transactions} where ${transactionRevisionGuard(ctx, scope.row, d.expectedUpdatedAt)}) and exists(select 1 from ${transactionChecklistItems} where ${itemGuard(scope.item, d.expectedItemUpdatedAt)}) and ${activeCountSql(id, itemId)}<10`;
+  const reviewGuard = pending ? sql`not exists(${pending})` : sql`true`;
+  const next = nextTransactionRevision(scope.row, now), guard = sql`${actorGuard(ctx)} and exists(select 1 from ${transactions} where ${transactionRevisionGuard(ctx, scope.row, d.expectedUpdatedAt)}) and exists(select 1 from ${transactionChecklistItems} where ${itemGuard(scope.item, d.expectedItemUpdatedAt)}) and ${activeCountSql(id, itemId)}<${MAX_CHECKLIST_ITEM_ATTACHMENTS} and ${reviewGuard}`;
+  // The checklist evidence trigger keeps Document Center metadata in sync
+  // even when this write is made by the previous deployment during rollout.
   const writes: Write[] = [...transactionWriteLocks(ctx, id), itemLocks(ctx, id), attachmentLocks(ctx, id), ctx.db.insert(transactionWriteRequests).values({ actorUserId: ctx.actor.userId, requestId: d.requestId, transactionId: id, action: "upload_attachment", payloadHash: sql`case when ${guard} then ${hash}::text else null end`, result: { transactionId: id, updatedAt: next.toISOString(), attachmentId }, createdAt: now }),
-    ctx.db.insert(transactionChecklistAttachments).values({ id: attachmentId, transactionId: id, checklistItemId: itemId, storagePath: path, filename, contentType: format.contentType, sizeBytes: file.bytes.length, sha256, uploadedByUserId: ctx.actor.userId, createdAt: now, updatedAt: now }), ...touch(ctx, scope, d.expectedUpdatedAt, next), ...history(ctx, id, itemId, "upload_attachment", now, attachmentId)];
+    ctx.db.insert(transactionChecklistAttachments).values({ id: attachmentId, transactionId: id, checklistItemId: itemId, storagePath: path, filename, contentType: format.contentType, sizeBytes: file.bytes.length, sha256, uploadedByUserId: ctx.actor.userId, createdAt: now, updatedAt: now }),
+    ...touch(ctx, scope, d.expectedUpdatedAt, next), ...history(ctx, id, itemId, "upload_attachment", now, attachmentId)];
   try { await ctx.db.batch(writes as unknown as Batch); }
   catch (error) { await cleanupOrphan(ctx, path, attachmentId, storage, error); const recovered = await replay(ctx, d.requestId, hash, "upload_attachment", now); if (recovered) return recovered; const current = await scopeFor(ctx, id, itemId); if (!current.ok) return current; return { ok: false, reason: isTransactionGuardConflict(error) ? "conflict" : "unavailable" }; }
   return getTransactionWorkspace(ctx, id, {}, now);
@@ -77,9 +90,18 @@ export async function removeTransactionChecklistAttachment(ctx: TransactionConte
   if (!revisionMatches(scope.row.updatedAt, d.expectedUpdatedAt) || !revisionMatches(scope.item.updatedAt, d.expectedItemUpdatedAt)) return { ok: false, reason: "conflict" };
   const [attachment] = await ctx.db.select().from(transactionChecklistAttachments).where(and(eq(transactionChecklistAttachments.id, attachmentId), activeAttachments(id, d.itemId))).limit(1); if (!attachment) return { ok: false, reason: "not_found" };
   if (!revisionMatches(attachment.updatedAt, d.expectedAttachmentUpdatedAt)) return { ok: false, reason: "conflict" };
+  const linked = isClosingReviewSide(scope.row.side);
+  const pending = linked ? pendingClosingReview(ctx, scope.row) : null;
+  const returned = linked ? latestReturnedDocumentWithVersion(ctx, id, attachmentId) : null;
+  if (pending && returned) {
+    const [currentPending, unresolvedReturn] = await Promise.all([pending.limit(1), returned.limit(1)]);
+    if (currentPending.length) return { ok: false, reason: "document_center_not_available" };
+    if (unresolvedReturn.length) return { ok: false, reason: "closing_documents_need_replacement" };
+  }
   if (scope.item.attachmentRequired && scope.item.completedAt) return { ok: false, reason: "attachment_requires_reopen" };
   const next = nextTransactionRevision(scope.row, now), child = and(eq(transactionChecklistAttachments.id, attachmentId), activeAttachments(id, d.itemId), sql`date_trunc('milliseconds',${transactionChecklistAttachments.updatedAt})=${d.expectedAttachmentUpdatedAt}::timestamptz`);
-  const guard = sql`${actorGuard(ctx)} and exists(select 1 from ${transactions} where ${transactionRevisionGuard(ctx, scope.row, d.expectedUpdatedAt)}) and exists(select 1 from ${transactionChecklistItems} where ${itemGuard(scope.item, d.expectedItemUpdatedAt)} and (not ${transactionChecklistItems.attachmentRequired} or ${transactionChecklistItems.completedAt} is null)) and exists(select 1 from ${transactionChecklistAttachments} where ${child})`;
+  const reviewGuard = pending && returned ? sql`not exists(${pending}) and not exists(${returned})` : sql`true`;
+  const guard = sql`${actorGuard(ctx)} and exists(select 1 from ${transactions} where ${transactionRevisionGuard(ctx, scope.row, d.expectedUpdatedAt)}) and exists(select 1 from ${transactionChecklistItems} where ${itemGuard(scope.item, d.expectedItemUpdatedAt)} and (not ${transactionChecklistItems.attachmentRequired} or ${transactionChecklistItems.completedAt} is null)) and exists(select 1 from ${transactionChecklistAttachments} where ${child}) and ${reviewGuard}`;
   const writes: Write[] = [...transactionWriteLocks(ctx, id), itemLocks(ctx, id), attachmentLocks(ctx, id), ctx.db.insert(transactionWriteRequests).values({ actorUserId: ctx.actor.userId, requestId: d.requestId, transactionId: id, action: "remove_attachment", payloadHash: sql`case when ${guard} then ${hash}::text else null end`, result: { transactionId: id, updatedAt: next.toISOString(), attachmentId }, createdAt: now }),
     ctx.db.update(transactionChecklistAttachments).set({ removedAt: now, updatedAt: sql`greatest(date_trunc('milliseconds',${transactionChecklistAttachments.updatedAt})+interval '1 millisecond',${next.toISOString()}::timestamptz)` }).where(child), ...touch(ctx, scope, d.expectedUpdatedAt, next), ...history(ctx, id, d.itemId, "remove_attachment", now, attachmentId)];
   try { await ctx.db.batch(writes as unknown as Batch); } catch (error) { const recovered = await replay(ctx, d.requestId, hash, "remove_attachment", now); if (recovered) return recovered; const current = await scopeFor(ctx, id, d.itemId); if (!current.ok) return current; return { ok: false, reason: isTransactionGuardConflict(error) ? "conflict" : "unavailable" }; }

@@ -5,7 +5,7 @@ import { allPreviewContacts, duplicateNeeds, duplicateNotes, duplicateTimeline, 
 import { projectContactNeedSummary } from "../../lib/contacts/needs-summary.ts";
 import { samplePropertyLists, samplePropertyListRows } from "./property-fixtures.mjs";
 import { sampleShowingVisitTimeline } from "./showing-fixtures.mjs";
-import { closingReviewPilot, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
+import { BUYER_DOCUMENTS_PILOT, closingReviewPilot, MOCK_AGENT_ID, SAMPLE_BROKER_ID, SAMPLE_REVIEW_ADMIN_ID } from "./listing-review-fixture.mjs";
 
 const copy = value => value === undefined ? undefined : structuredClone(value);
 const sessionContacts = new Map(allPreviewContacts.map(contact => [contact.id, copy(contact)]));
@@ -27,8 +27,10 @@ const sessionPropertyAudits = [];
 
 export const SAMPLE_ACTOR = { userId: SAMPLE_AGENT_ID, role: "admin", brokerageKey: "design-preview" };
 export function setPreviewReviewRole(role) {
-  if (!closingReviewPilot()) return;
-  SAMPLE_ACTOR.userId = role === "admin" ? SAMPLE_REVIEW_ADMIN_ID : role === "broker" ? SAMPLE_BROKER_ID : SAMPLE_AGENT_ID;
+  const pilot = closingReviewPilot();
+  if (!pilot) return;
+  const agentId = pilot === BUYER_DOCUMENTS_PILOT ? MOCK_AGENT_ID : SAMPLE_AGENT_ID;
+  SAMPLE_ACTOR.userId = role === "admin" ? SAMPLE_REVIEW_ADMIN_ID : role === "broker" ? SAMPLE_BROKER_ID : agentId;
   SAMPLE_ACTOR.role = role;
 }
 export function getPreviewScenario() {
