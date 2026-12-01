@@ -83,20 +83,31 @@ export function unavailableSubsystem(error: unknown): Subsystem | null {
  *
  * `compact` drops the vertical padding for places that sit inside a card or a
  * popover rather than owning the page.
+ *
+ * A screen may replace the copy and add an `action` when the subsystem's
+ * absence is not the whole story there — Documents points to where files
+ * really live rather than saying there are none.
  */
 export function SubsystemNotConnected({
   subsystem,
+  title,
+  description,
+  action,
   className,
 }: {
   subsystem: Subsystem;
+  title?: string;
+  description?: string;
+  action?: React.ReactNode;
   className?: string;
 }) {
   const copy = SUBSYSTEM_COPY[subsystem];
   return (
     <EmptyState
       icon={PlugZap}
-      title={copy.title}
-      description={copy.description}
+      title={title ?? copy.title}
+      description={description ?? copy.description}
+      action={action}
       className={className}
     />
   );

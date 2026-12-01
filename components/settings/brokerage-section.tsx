@@ -115,8 +115,15 @@ function BrokerageIdentityCard({ initial }: { initial: BrokerageResponse }) {
           ? "MLS office details refreshed."
           : result.status === "not_configured"
             ? "FortMark's MLS office is not configured in the system."
-            : "The MLS could not be reached. Try again shortly."
+            : result.status === "401"
+              ? "Your session has ended. Sign in again to refresh the MLS office details."
+              : result.status === "403"
+                ? "Only a broker or admin can refresh the MLS office details."
+                : "The MLS could not be reached. Try again shortly."
       );
+    } catch {
+      // The request never got an answer — offline, or cut off in transit.
+      setNotice("The refresh could not be sent. Check your connection and try again.");
     } finally {
       setSyncing(false);
     }

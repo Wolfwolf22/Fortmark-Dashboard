@@ -194,6 +194,12 @@ check("Settings: no verification claims in visible copy",
   !/"[^"]*\b(Verified|In good standing|Expired|Active licen)[^"]*"/.test(section));
 check("Settings: website link opens safely", section.includes('rel="noopener noreferrer"'));
 check("Settings: edit controls only for editors", /canEdit && identity && mode === "view"/.test(section));
+{
+  const refresh = section.slice(section.indexOf("async function refreshFromMls"), section.indexOf("function close("));
+  check("Settings: an MLS refresh that never reaches the server says so", /\} catch \{[\s\S]*setNotice\(/.test(refresh));
+  check("Settings: a refused MLS refresh names permission, not the MLS",
+    refresh.includes('result.status === "401"') && refresh.includes('result.status === "403"'));
+}
 
 console.log(`${passed}/${passed + failed} brokerage checks passed`);
 if (failed > 0) process.exit(1);

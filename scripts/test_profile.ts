@@ -2965,6 +2965,11 @@ const ALLOWED_ENV = {
     /buildContactBlock\(\{[\s\S]{0,420}email,\s*\n\s*phoneE164: phone,/.test(dcard));
   check("the exported email is the single resolved public address",
     dcard.includes("const email = data.publicContactEmail ?? data.businessEmail;"));
+  // A denied clipboard must not look like a quiet no-op: the failure is
+  // announced through the same live region as success.
+  check("a failed Copy Contact is announced, not swallowed",
+    /catch \{[\s\S]{0,240}setCopy\("failed"\)/.test(dcard) &&
+      /aria-live="polite"[\s\S]{0,400}Could not copy\./.test(dcard));
 
 }
 

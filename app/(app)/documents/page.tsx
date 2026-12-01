@@ -6,10 +6,12 @@
  * stub. ?transaction=<id> arrives pre-filtered from the transaction drawer.
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
 import { DocumentsTable } from "@/components/documents/documents-table";
 import { UploadDropzone } from "@/components/documents/upload-dropzone";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -26,6 +28,7 @@ import { SubsystemNotConnected, unavailableSubsystem } from "@/components/common
 import { SampleDataNotice } from "@/components/listings/sample-data-notice";
 import { Card } from "@/components/ui/card";
 import { DOCUMENT_STATUS_LABELS, DocumentStatus } from "@/lib/data/types";
+import { ROUTES } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 type StatusFilter = "all" | DocumentStatus;
@@ -132,13 +135,24 @@ function DocumentsPageInner() {
     }
   }
 
-  // There is no document store. The dropzone is hidden with the rest: an
-  // upload control implies somewhere for the file to go.
+  // There is no cross-file document library. The dropzone is hidden with the
+  // rest: an upload control implies somewhere for the file to go. Transaction
+  // files do exist, in each file's Document Center, so point there rather
+  // than saying there are none.
   const missing = unavailableSubsystem(error);
   if (missing) {
     return (
       <Card className="flex min-h-[20rem] items-center justify-center">
-        <SubsystemNotConnected subsystem={missing} />
+        <SubsystemNotConnected
+          subsystem={missing}
+          title="Documents are kept on each transaction."
+          description="There is no combined document library yet. Open a transaction and use its Document Center to view and upload its files."
+          action={
+            <Button asChild variant="outline" size="sm">
+              <Link href={ROUTES.transactions}>Go to transactions</Link>
+            </Button>
+          }
+        />
       </Card>
     );
   }

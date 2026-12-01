@@ -184,10 +184,13 @@ export function DigitalBusinessCard({
    */
   showSignOut?: boolean;
 }) {
-  const [copied, setCopied] = React.useState(false);
+  // "failed" stays until the next attempt: the reader has to act on it.
+  const [copy, setCopy] = React.useState<"idle" | "copied" | "failed">("idle");
+  const copied = copy === "copied";
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  React.useEffect(() => { if (!open) setCopy("idle"); }, [open]);
 
   // Carried on the card rather than scraped from `links`: the Home self-card
   // hides the email/phone entries, and this card must not lose them with it.
@@ -257,11 +260,14 @@ export function DigitalBusinessCard({
   async function copyContact() {
     try {
       await navigator.clipboard.writeText(contactBlock());
-      setCopied(true);
+      setCopy("copied");
       if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 2200);
+      timer.current = setTimeout(() => setCopy("idle"), 2200);
     } catch {
-      setCopied(false);
+      // Clipboard permission denied or blocked by policy. Say so, or the
+      // agent pastes whatever was on the clipboard before.
+      if (timer.current) clearTimeout(timer.current);
+      setCopy("failed");
     }
   }
 
@@ -425,8 +431,18 @@ export function DigitalBusinessCard({
               <span className="truncate">Sign out</span>
             </SignOutLink>
           )}
-          <p aria-live="polite" className="sr-only">
-            {copied ? "Contact information copied to the clipboard" : ""}
+          <p
+            aria-live="polite"
+            className={cn(
+              "col-span-2 text-[12px] text-muted-foreground",
+              copy !== "failed" && "sr-only"
+            )}
+          >
+            {copied
+              ? "Contact information copied to the clipboard"
+              : copy === "failed"
+                ? "Could not copy. Select and copy the details manually."
+                : ""}
           </p>
         </div>
       </SheetContent>
