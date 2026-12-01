@@ -39,6 +39,8 @@ interface EditProps {
   onCancel: () => void;
   /** Read the latest contact without dismissing this editor or its draft. */
   onReload?: () => Promise<Lead | undefined>;
+  /** Whether the draft differs from its opening snapshot, so the drawer can ask before closing. */
+  onDraftChange?: (dirty: boolean) => void;
 }
 
 /** A different contact always gets its own opening snapshot. Same-contact refreshes do not. */
@@ -46,7 +48,7 @@ export function LeadEditForm(props: EditProps) {
   return <ContactEditor key={props.lead.id} {...props} />;
 }
 
-function ContactEditor({ lead, saving, onSave, onCancel, onReload }: EditProps) {
+function ContactEditor({ lead, saving, onSave, onCancel, onReload, onDraftChange }: EditProps) {
   const [baseline, setBaseline] = useState(() => contactEditorSnapshot(lead));
   const [values, setValues] = useState(() => ({ ...baseline.values }));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -78,6 +80,12 @@ function ContactEditor({ lead, saving, onSave, onCancel, onReload }: EditProps) 
     const first = Object.keys(errors)[0] as ContactEditorField | undefined;
     if (first && !saving) document.getElementById(FIELD_IDS[first])?.focus();
   }, [errors, saving]);
+
+  const dirty = (Object.keys(values) as ContactEditorField[]).some((field) => values[field] !== baseline.values[field]);
+  useEffect(() => {
+    onDraftChange?.(dirty);
+    return () => onDraftChange?.(false);
+  }, [dirty, onDraftChange]);
 
   const set = (field: Field) => (event: { target: { value: string } }) => {
     setValues((current) => ({ ...current, [field]: event.target.value }));

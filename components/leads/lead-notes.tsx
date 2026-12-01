@@ -32,12 +32,15 @@ export function LeadNotes({
   canWrite,
   available,
   refreshKey = 0,
+  onDraftChange,
 }: {
   leadId: string;
   canWrite: boolean;
   /** False for the labelled sample set, which has no notes store. */
   available: boolean;
   refreshKey?: number;
+  /** Whether unsaved note text is in the composer, so the drawer can ask before closing. */
+  onDraftChange?: (hasDraft: boolean) => void;
 }) {
   const { data: page, loading, error, refetch, loadOlder, loadingOlder, olderError, olderLoaded } = useContactHistory(leadId, getNotesPage, refreshKey);
   const data = page?.items;
@@ -70,6 +73,11 @@ export function LeadNotes({
 
   const trimmed = body.trim();
   const tooLong = body.length > CONTACT_NOTE_MAX_LENGTH;
+  const hasDraft = trimmed.length > 0;
+  useEffect(() => {
+    onDraftChange?.(hasDraft);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -107,6 +115,8 @@ export function LeadNotes({
       refetch();
     } catch (err) {
       setPendingDelete(null);
+      // Already removed elsewhere: reload so the list stops offering it.
+      if (err instanceof LeadsError && err.status === 404) refetch();
       setProblem(
         err instanceof LeadsError && err.status === 404
           ? "That note is already gone."
