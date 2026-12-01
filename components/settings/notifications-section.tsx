@@ -1,12 +1,18 @@
 "use client";
 
 /**
- * Notifications — switch rows persisted to localStorage on this device.
+ * Notifications — switch rows persisted to the personal workspace store.
  * Initial render is gated on a mounted flag so stored preferences never
  * cause a hydration mismatch.
+ *
+ * Nothing delivers these alerts yet: `notifications` is an unbacked
+ * subsystem. Outside the labelled sample mode the section says so instead of
+ * offering switches that look like they control a delivery.
  */
 import { useEffect, useState } from "react";
 import { getPersonalStorage } from "@/lib/workspaces/personal-storage";
+import { SubsystemNotConnected, useSubsystem } from "@/components/common/subsystem-state";
+import { SampleDataNotice } from "@/components/listings/sample-data-notice";
 import {
   Card,
   CardContent,
@@ -81,6 +87,39 @@ function readStored(): NotificationPrefs {
 }
 
 export function NotificationsSection() {
+  const { loading, state } = useSubsystem("notifications");
+
+  if (loading) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Notifications</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {ROWS.map(({ key }) => (
+            <Skeleton key={key} className="h-11 w-full" />
+          ))}
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state !== "sample") {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Notifications</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <SubsystemNotConnected subsystem="notifications" />
+        </CardContent>
+      </Card>
+    );
+  }
+  return <NotificationPreferences />;
+}
+
+/** Explicit sample mode only: the switches save, and the notice says nothing is sent. */
+function NotificationPreferences() {
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULTS);
   const [mounted, setMounted] = useState(false);
 
@@ -106,7 +145,8 @@ export function NotificationsSection() {
           Choose what reaches you. Preferences are saved to your account.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
+        <SampleDataNotice subject="No notification service is connected, so nothing is delivered. These switches only save your preferences." />
         {mounted ? (
           <div className="divide-y divide-border">
             {ROWS.map(({ key, label, description }) => (
