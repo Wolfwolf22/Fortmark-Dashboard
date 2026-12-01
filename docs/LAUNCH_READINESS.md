@@ -33,8 +33,11 @@ and deployment evidence must be recorded as release work completes.
   The verified endpoint `ep-delicate-morning-avh7x6vk` uses the project's `c-11`
   regional gateway. Its normalized hostname fingerprint is `23deffc7e4e5`,
   matching the currently serving Production build's existing log.
-- `deployment-build.mjs` makes the standard Production build invoke the
-  production-only release gate before Next. Both injected URLs must independently
+- `deployment-build.mjs` makes the standard Production build compile Next and
+  pass the private-file gate first, then run the production-only release gate
+  (the migration) last, so a failed compile never leaves the live database
+  migrated. Roll Production back with Instant Rollback, not by rebuilding an
+  older commit: that rebuild refuses with `ledger_prefix_mismatch`. Both injected URLs must independently
   match the fixed provider endpoint/region/database, and the unpooled session must
   be direct. A missing/unknown ledger or schema mismatch stops the release.
 - The exact documented migration `0009` CRLF hash is acknowledged explicitly;
