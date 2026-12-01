@@ -59,6 +59,8 @@ const actor = { userId: randomUUID(), role: "agent" as const, brokerageKey: "for
 const other = { ...actor, userId: randomUUID() };
 const ctx: Ctx = { actor, db };
 const now = new Date("2026-10-29T15:00:00.000Z");
+/** The need revision a freshly opened form would carry. */
+const rev = async (needId: string) => (await db.select({ updatedAt: contactNeeds.updatedAt }).from(contactNeeds).where(eq(contactNeeds.id, needId)))[0].updatedAt.toISOString();
 try {
   await db.insert(dashboardUsers).values([
     { id: actor.userId, clerkUserId: "synthetic_other_owner", primaryEmail: "owner@example.test", role: "agent", status: "active" },
@@ -74,30 +76,30 @@ try {
   }
   const reader: Ctx = { db, actor: { ...actor, role: "member" } };
   for (const status of NEED_STATUSES) {
-    check(`Other need can become ${status}`, (await updateNeed(ctx, contactId, created.value.id, { status }, now)).ok);
+    check(`Other need can become ${status}`, (await updateNeed(ctx, contactId, created.value.id, { status, expectedUpdatedAt: await rev(created.value.id) }, now)).ok);
     const read = await getContactNeeds(reader, contactId);
     check(`read-only reader sees descriptions while ${status}`, read.ok && read.value[0].kindOther === "Relocation consultation" && read.value[0].propertyTypeOther === "Co-op" && read.value[0].financingOther === "Seller financing");
     check(`Other descriptions summarize while ${status}`, read.ok && summarizeNeed(read.value[0]).headline.includes("Relocation consultation") && summarizeNeed(read.value[0]).lines.some(line => line.includes("Co-op")) && needReadDetails(read.value[0]).some(detail => detail.values.some(value => value.includes("Seller financing"))));
   }
   const deniedRead = await getContactNeeds({ db, actor: other }, contactId);
   check("Other descriptions do not widen contact visibility", !deniedRead.ok && deniedRead.reason === "not_found");
-  const deniedWrite = await updateNeed(reader, contactId, created.value.id, { kindOther: "Cannot save" }, now);
+  const deniedWrite = await updateNeed(reader, contactId, created.value.id, { kindOther: "Cannot save", expectedUpdatedAt: await rev(created.value.id) }, now);
   check("read-only member cannot change descriptions", !deniedWrite.ok && deniedWrite.reason === "forbidden");
-  const switchAway = await updateNeed(ctx, contactId, created.value.id, { kind: "buy", propertyTypes: ["condo"], financing: null, kindOther: "Hidden draft", propertyTypeOther: "Hidden draft", financingOther: "Hidden draft" }, now);
+  const switchAway = await updateNeed(ctx, contactId, created.value.id, { kind: "buy", propertyTypes: ["condo"], financing: null, kindOther: "Hidden draft", propertyTypeOther: "Hidden draft", financingOther: "Hidden draft", expectedUpdatedAt: await rev(created.value.id) }, now);
   check("real update clears inactive descriptions even if submitted", switchAway.ok && switchAway.value.need.kindOther === null && switchAway.value.need.propertyTypeOther === null && switchAway.value.need.financingOther === null);
   const [stored] = await db.select().from(contactNeeds).where(eq(contactNeeds.id, created.value.id));
   check("inactive descriptions are physically null in PostgreSQL", stored.kindOther === null && stored.propertyTypeOther === null && stored.financingOther === null);
-  const switchBack = await updateNeed(ctx, contactId, created.value.id, { kind: "other" }, now);
+  const switchBack = await updateNeed(ctx, contactId, created.value.id, { kind: "other", expectedUpdatedAt: await rev(created.value.id) }, now);
   check("switching back cannot resurrect a cleared description", !switchBack.ok && switchBack.reason === "invalid_need");
 
   const legacyId = randomUUID();
   await db.insert(contactNeeds).values({ id: legacyId, contactId, kind: "other", propertyTypes: ["other"], financing: "other" });
   const legacyRead = await getContactNeeds(ctx, contactId);
   check("real legacy rows remain readable after migration", legacyRead.ok && legacyRead.value.some(need => need.id === legacyId && need.kindOther === null && need.propertyTypeOther === null && need.financingOther === null));
-  check("real legacy status transition remains supported", (await updateNeed(ctx, contactId, legacyId, { status: "paused" }, now)).ok);
-  const legacyEdit = await updateNeed(ctx, contactId, legacyId, { additionalRequirements: "Unrelated content edit" }, now);
+  check("real legacy status transition remains supported", (await updateNeed(ctx, contactId, legacyId, { status: "paused", expectedUpdatedAt: await rev(legacyId) }, now)).ok);
+  const legacyEdit = await updateNeed(ctx, contactId, legacyId, { additionalRequirements: "Unrelated content edit", expectedUpdatedAt: await rev(legacyId) }, now);
   check("legacy content edit cannot silently retain unspecified Other", !legacyEdit.ok && legacyEdit.reason === "invalid_need");
-  check("real legacy Other can be completed", (await updateNeed(ctx, contactId, legacyId, { kindOther: "Consultation", propertyTypeOther: "Co-op", financingOther: "Private lending" }, now)).ok);
+  check("real legacy Other can be completed", (await updateNeed(ctx, contactId, legacyId, { kindOther: "Consultation", propertyTypeOther: "Co-op", financingOther: "Private lending", expectedUpdatedAt: await rev(legacyId) }, now)).ok);
   const audit = await db.select().from(auditEvents);
   check("custom private descriptions never enter audit metadata", audit.every(event => !/Relocation consultation|Co-op|Seller financing|Private lending|Hidden draft/.test(JSON.stringify(event.safeMetadata))));
 

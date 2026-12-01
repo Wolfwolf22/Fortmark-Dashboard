@@ -23,6 +23,11 @@ async function addContact(name: string, opportunities: { kind: "investor"; area:
   check(`created ${name}`, result.ok);
   return result.value;
 }
+/** The need revision a freshly opened form would carry. */
+async function rev(needId: string): Promise<string> {
+  const [row] = await db.select({ updatedAt: contactNeeds.updatedAt }).from(contactNeeds).where(eq(contactNeeds.id, needId));
+  return row.updatedAt.toISOString();
+}
 async function list(query: Parameters<typeof listContactsPage>[1] = {}) {
   return listContactsPage(ctx, { ...query, page: 1, pageSize: 100 }, NOW);
 }
@@ -50,7 +55,7 @@ try {
 
   const reader: Ctx = { ...ctx, actor: { ...actor, role: "member" } };
   for (const status of NEED_STATUSES) {
-    check(`status ${status} saves`, (await updateNeed(ctx, contact.id, created.value.id, { status }, NOW)).ok);
+    check(`status ${status} saves`, (await updateNeed(ctx, contact.id, created.value.id, { status, expectedUpdatedAt: await rev(created.value.id) }, NOW)).ok);
     const read = await getContactNeeds(reader, contact.id);
     check(`read-only viewer can read ${status} requirements`, read.ok && read.value[0].status === status);
     const details = needReadDetails(read.value[0]);
@@ -59,7 +64,30 @@ try {
     const current = await getContact(ctx, contact.id);
     check(`${status} clears dormant budget and area`, status === "active" || (current?.budget === undefined && current?.neighborhood === undefined && current?.intent === "other"));
   }
-  check("read-only viewer still cannot change a need", !(await updateNeed(reader, contact.id, created.value.id, { financing: "conventional" }, NOW)).ok);
+  check("read-only viewer still cannot change a need", !(await updateNeed(reader, contact.id, created.value.id, { financing: "conventional", expectedUpdatedAt: await rev(created.value.id) }, NOW)).ok);
+  {
+    // Two people open the same need; the second, stale save must not revert the first.
+    const opened = await rev(created.value.id);
+    const first = await updateNeed(ctx, contact.id, created.value.id, { areas: ["Weston"], expectedUpdatedAt: opened }, NOW);
+    check("first save from the opened revision succeeds", first.ok && first.value.need.updatedAt !== opened);
+    const stale = await updateNeed(ctx, contact.id, created.value.id, { areas: ["Davie"], priceMaxCents: 99_000_000, expectedUpdatedAt: opened }, NOW);
+    check("a stale full-form save is a conflict, not a silent revert", !stale.ok && stale.reason === "conflict" && (await getContactNeeds(ctx, contact.id) as { ok: true; value: { areas: string[] }[] }).value[0].areas.join() === "Weston");
+    check("a save without its revision is refused", (await updateNeed(ctx, contact.id, created.value.id, { areas: ["Davie"] }, NOW) as { ok: false; reason: string }).reason === "invalid_revision");
+    const same = await rev(created.value.id);
+    const again = await updateNeed(ctx, contact.id, created.value.id, { areas: ["Weston", "Plantation"], expectedUpdatedAt: same }, NOW);
+    check("two saves in one millisecond still advance the revision", again.ok && Date.parse(again.value.need.updatedAt) > Date.parse(same));
+    // A write landing after the service's read but before its batch is caught by the UPDATE guard.
+    const racing = await rev(created.value.id);
+    const raceDb = new Proxy(db, { get(target, property) {
+      if (property === "batch") return async (writes: Parameters<typeof db.batch>[0]) => {
+        await db.update(contactNeeds).set({ areas: ["Concurrent"], updatedAt: new Date(NOW.getTime() + 60_000) }).where(eq(contactNeeds.id, created.value.id));
+        return target.batch(writes);
+      };
+      const value = Reflect.get(target, property); return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const raced = await updateNeed({ actor, db: raceDb }, contact.id, created.value.id, { areas: ["Stale"], expectedUpdatedAt: racing }, NOW);
+    check("a save racing another write rolls back as a conflict", !raced.ok && raced.reason === "conflict" && (await getContactNeeds(ctx, contact.id) as { ok: true; value: { areas: string[] }[] }).value[0].areas.join() === "Concurrent");
+  }
   const outsider: Ctx = { ...ctx, actor: { ...actor, brokerageKey: "elsewhere" } };
   check("need areas cannot widen brokerage visibility", (await listContactsPage(outsider, { q: "Island", intent: ["buy"] }, NOW)).total === 0);
   check("private need read stays scoped", !(await getContactNeeds(outsider, contact.id)).ok);
@@ -72,12 +100,12 @@ try {
   check("rent maps to lease in real SQL", (await list({ intent: ["lease"], q: "New Harbor" })).items.some((c) => c.id === legacy.id));
   check("structured rows suppress legacy area and investor filter", !(await list({ q: "Legacy Harbor" })).items.some((c) => c.id === legacy.id) && !(await list({ intent: ["invest"] })).items.some((c) => c.id === legacy.id));
   for (const status of ["paused", "fulfilled", "archived"] as const) {
-    check(`adopted need becomes ${status}`, (await updateNeed(ctx, legacy.id, adopted.value.id, { status }, NOW)).ok);
+    check(`adopted need becomes ${status}`, (await updateNeed(ctx, legacy.id, adopted.value.id, { status, expectedUpdatedAt: await rev(adopted.value.id) }, NOW)).ok);
     const current = await getContact(ctx, legacy.id);
     check(`${status} never resurrects legacy investor/budget/area`, current?.intent === "other" && current.budget === undefined && current.neighborhood === undefined);
     check(`${status} SQL also suppresses legacy intent/area`, !(await list({ intent: ["invest"] })).items.some((c) => c.id === legacy.id) && !(await list({ q: "Legacy Harbor" })).items.some((c) => c.id === legacy.id));
   }
-  check("reactivation succeeds", (await updateNeed(ctx, legacy.id, adopted.value.id, { status: "active" }, NOW)).ok);
+  check("reactivation succeeds", (await updateNeed(ctx, legacy.id, adopted.value.id, { status: "active", expectedUpdatedAt: await rev(adopted.value.id) }, NOW)).ok);
   check("reactivation restores same structured summary", (await getContact(ctx, legacy.id))?.intent === "lease");
 
   for (const kind of NEED_KINDS) {
@@ -94,7 +122,7 @@ try {
   const bothRow = await getContact(ctx, both.id);
   check("buy and sell aggregate to Both", bothRow?.intent === "both" && (await list({ intent: ["both"] })).items.some((c) => c.id === both.id));
   check("budget uses most recently updated active need and areas deduplicate", bothRow?.budget === 800_000 && bothRow.neighborhood === "Area B · area a");
-  check("latest need can explicitly leave upper budget absent", (await updateNeed(ctx, both.id, later.value.id, { priceMaxCents: null }, new Date(NOW.getTime() + 2000))).ok);
+  check("latest need can explicitly leave upper budget absent", (await updateNeed(ctx, both.id, later.value.id, { priceMaxCents: null, expectedUpdatedAt: await rev(later.value.id) }, new Date(NOW.getTime() + 2000))).ok);
   check("an absent current upper budget never borrows another need's amount", (await getContact(ctx, both.id))?.budget === undefined);
 
   const paged = await addContact("Longstanding needs");

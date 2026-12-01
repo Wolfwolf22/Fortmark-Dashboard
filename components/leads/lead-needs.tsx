@@ -359,9 +359,15 @@ export function LeadNeeds({ leadId, canWrite, available, refreshKey = 0 }: { lea
       setMessage(done);
       refetch();
     } catch (e) {
+      // A stale need is reloaded underneath; an open form keeps the typed draft.
+      if (e instanceof LeadsError && e.status === 409) refetch();
       setProblem(
         e instanceof LeadsError && e.status === 403
           ? "You do not have permission to change this contact's needs."
+          : e instanceof LeadsError && e.status === 409
+            ? mode?.kind === "edit"
+              ? "This need was changed by someone else after you opened it. Your edits are kept here but not saved. Cancel to see the saved need, then edit it again."
+              : "This need was changed by someone else. The latest version is shown. Try again if it still applies."
           : e instanceof LeadsError && e.status === 400
             ? "That need could not be saved. Check the fields."
             : "The change could not be saved. Try again."
@@ -397,7 +403,7 @@ export function LeadNeeds({ leadId, canWrite, available, refreshKey = 0 }: { lea
   }
   const active = needs.filter((n) => n.status === "active");
   const others = needs.filter((n) => n.status !== "active");
-  const setStatus = (n: NeedView, status: NeedStatus, done: string) => void run(() => updateNeed(leadId, n.id, { status }), done);
+  const setStatus = (n: NeedView, status: NeedStatus, done: string) => void run(() => updateNeed(leadId, n.id, { status, expectedUpdatedAt: n.updatedAt }), done);
 
   return (
     <section aria-labelledby="lead-needs-heading" data-testid="lead-needs">
@@ -430,7 +436,7 @@ export function LeadNeeds({ leadId, canWrite, available, refreshKey = 0 }: { lea
             <NeedForm initial={blank()} saving={saving} submitLabel="Save need" onCancel={() => setMode(null)} onSubmit={(body) => void run(() => createNeed(leadId, body), "Client need added.")} />
           )}
           {mode?.kind === "edit" && (
-            <NeedForm initial={fromNeed(mode.need)} saving={saving} submitLabel="Save changes" onCancel={() => setMode(null)} onSubmit={(body) => void run(() => updateNeed(leadId, mode.need.id, body), "Client need updated.")} />
+            <NeedForm initial={fromNeed(mode.need)} saving={saving} submitLabel="Save changes" onCancel={() => setMode(null)} onSubmit={(body) => void run(() => updateNeed(leadId, mode.need.id, { ...body, expectedUpdatedAt: mode.need.updatedAt }), "Client need updated.")} />
           )}
 
           {!mode && needs.length === 0 && <p className="mt-3 rounded-panel border border-dashed border-input px-4 py-5 text-[13px] text-muted-foreground">No client needs added.</p>}
