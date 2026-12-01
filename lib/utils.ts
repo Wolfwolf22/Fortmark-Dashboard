@@ -15,6 +15,8 @@ const currencyCompact = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   notation: "compact",
+  // USD's default minimum (2, clamped to 1) would pad "$725K" to "$725.0K".
+  minimumFractionDigits: 0,
   maximumFractionDigits: 1,
 });
 
@@ -23,7 +25,7 @@ export function formatCurrency(value: number): string {
   return currencyFull.format(value);
 }
 
-/** $1.25M */
+/** $1.3M, $725K, $2M */
 export function formatCurrencyCompact(value: number): string {
   return currencyCompact.format(value);
 }
