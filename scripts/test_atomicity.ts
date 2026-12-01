@@ -123,7 +123,7 @@ const txn = (actor: Actor, from: string, to: string, opts: { failOn?: unknown; r
   check("txn: exactly one event and one audit are written", count(ok.m, transactionEvents) === 1 && count(ok.m, auditEvents) === 1 && count(ok.m, transactions) === 1);
   check("txn: all three commit in one batch", ok.m.batchCount() === 1);
   check("txn: the actor is the caller", ok.m.applied.find((w) => w.table === transactionEvents)?.values.actorUserId === AGENT.userId);
-  check("txn: close audit records ids/stages and controlled acknowledgement version/time only", Object.keys(ok.m.applied.find((w) => w.table === auditEvents)?.values.safeMetadata as object).sort().join(",") === "acknowledgedAt,from,mockAcknowledgementVersion,to,transactionId");
+  check("txn: close audit records ids/stages and controlled acknowledgement version/time only", Object.keys(ok.m.applied.find((w) => w.table === auditEvents)?.values.safeMetadata as object).sort().join(",") === "acknowledgedAt,acknowledgementVersion,from,to,transactionId");
 
   for (const [label, table] of [["the event", transactionEvents], ["the audit", auditEvents], ["the stage update", transactions]] as const) {
     const bad = await txn(AGENT, "closing_prep", "closed", { failOn: table });

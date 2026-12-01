@@ -121,7 +121,7 @@ export function QuickCreateDialog({ allowedKinds }: { allowedKinds?: readonly Qu
       if (kind === "listing") {
         await createListing({
           address: get("address"),
-          city: get("city") || "Fort Lauderdale",
+          city: get("city"),
           listPrice: Number(get("price")) || 0,
           propertyType: (get("propertyType") || "singleFamily") as PropertyType,
           beds: Number(get("beds")) || 0,
@@ -135,7 +135,7 @@ export function QuickCreateDialog({ allowedKinds }: { allowedKinds?: readonly Qu
         const input:QuickCreateTransactionInput=chosenSide==="gc"?{
           address:get("address"),clientName,contactId:get("contactId")||undefined,side:"gc"
         }:{
-          address:get("address"),city:get("city")||"Fort Lauderdale",clientName,contactId:get("contactId")||undefined,side:chosenSide,contractPrice:Number(get("price"))||0,closeDate:closeDateFromInput(get("closeDate")),...(isListingSide(chosenSide)?{listingGoLiveDate:get("listingGoLiveDate")||undefined,listingExpirationDate:get("listingExpirationDate")||undefined}:{})
+          address:get("address"),city:get("city"),clientName,contactId:get("contactId")||undefined,side:chosenSide,contractPrice:Number(get("price"))||0,closeDate:closeDateFromInput(get("closeDate")),...(isListingSide(chosenSide)?{listingGoLiveDate:get("listingGoLiveDate")||undefined,listingExpirationDate:get("listingExpirationDate")||undefined}:{})
         };
         const attempt = transactionCreateAttempt(transactionRequest.current, input, transactionUncertain);
         transactionRequest.current = attempt;
@@ -212,7 +212,7 @@ export function QuickCreateDialog({ allowedKinds }: { allowedKinds?: readonly Qu
               <div className="grid gap-3">
                 <Field label="Address" name="address" required placeholder="1200 Bayview Dr" />
                 <div className="grid grid-cols-2 gap-3">
-                  <Field label="City" name="city" placeholder="Fort Lauderdale" />
+                  <Field label="City" name="city" required placeholder="Fort Lauderdale" />
                   <Field label="List price" name="price" type="number" required placeholder="1250000" />
                 </div>
                 <div className="grid grid-cols-3 gap-3">
@@ -302,7 +302,7 @@ export function QuickCreateDialog({ allowedKinds }: { allowedKinds?: readonly Qu
 export function TransactionCreateFields({side,onSideChange,preselected,onSuggestSide,disabled}:{side:"listing"|"buyer"|"landlord"|"tenant"|"dual"|"gc";onSideChange:(side:"listing"|"buyer"|"landlord"|"tenant"|"dual"|"gc")=>void;preselected?:{id:string;name:string}|null;onSuggestSide?:(side:"listing"|"buyer"|null)=>void;disabled?:boolean}){return <fieldset disabled={disabled} className="grid gap-3">
                 <div className="grid gap-1.5"><Label htmlFor="qc-side">Side</Label><Select name="side" value={side} onValueChange={value=>{if(value==="listing"||value==="buyer"||value==="landlord"||value==="tenant"||value==="dual"||value==="gc")onSideChange(value);}}><SelectTrigger id="qc-side"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="listing">Listing side</SelectItem><SelectItem value="buyer">Buyer side</SelectItem><SelectItem value="landlord">Landlord side</SelectItem><SelectItem value="tenant">Tenant side</SelectItem><SelectItem value="dual">Dual representation</SelectItem><SelectItem value="gc">GC / General contractor</SelectItem></SelectContent></Select></div>
                 <Field label="Property address" name="address" required placeholder="2416 NE 26th St" />
-                {side==="gc"?<>{preselected?<div className="space-y-2"><Label>Client</Label><input type="hidden" name="contactId" value={preselected.id}/><p className="break-words text-sm">{preselected.name}</p></div>:<Field label="Client" name="client" required placeholder="Client name"/>}<p className="text-xs leading-relaxed text-muted-foreground">Open a GC file with its property and client. The project checklist starts empty.</p></>:<><Field label="City" name="city" placeholder="Fort Lauderdale"/><ContactPicker preselected={preselected} onSuggestSide={onSuggestSide}/><div className="grid grid-cols-2 gap-3"><Field label="Contract price" name="price" type="number" required placeholder="1185000"/><Field label="Close date (optional)" name="closeDate" type="date"/></div>{isListingSide(side)&&<ListingDateFields/>}</>}
+                {side==="gc"?<>{preselected?<div className="space-y-2"><Label>Client</Label><input type="hidden" name="contactId" value={preselected.id}/><p className="break-words text-sm">{preselected.name}</p></div>:<Field label="Client" name="client" required placeholder="Client name"/>}<p className="text-xs leading-relaxed text-muted-foreground">Open a GC file with its property and client. The project checklist starts empty.</p></>:<><Field label="City" name="city" required placeholder="Fort Lauderdale"/><ContactPicker preselected={preselected} onSuggestSide={onSuggestSide}/><div className="grid grid-cols-2 gap-3"><Field label="Contract price" name="price" type="number" required placeholder="1185000"/><Field label="Close date (optional)" name="closeDate" type="date"/></div>{isListingSide(side)&&<ListingDateFields/>}</>}
               </fieldset>;}
 
 function Field({
@@ -313,7 +313,7 @@ function Field({
   const id = `qc-${name}`;
   return (
     <div className="grid gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
+      <Label htmlFor={id}>{label}{props.required && <span aria-hidden="true" className="text-muted-foreground"> *</span>}</Label>
       <Input id={id} name={name} {...props} />
     </div>
   );

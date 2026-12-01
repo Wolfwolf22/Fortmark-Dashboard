@@ -133,7 +133,7 @@ export function ContactPicker({
 
       {manual && !preselected && (
         <div className="grid gap-1.5">
-          <Label htmlFor="qc-client">Client name</Label>
+          <Label htmlFor="qc-client">Client name<span aria-hidden="true" className="text-muted-foreground"> *</span></Label>
           <Input id="qc-client" name="client" required placeholder="Client name" />
         </div>
       )}

@@ -40,8 +40,8 @@ try {
   const closingDateField = () => dialog().getByLabel("Actual closing date", { exact: true });
   const pendingLink = () => page.getByRole("link", { name: /Pending broker review.*Sample Seabreeze Listing/ });
   async function acknowledge() {
-    const agreement = dialog().getByRole("region", { name: "Mock closing acknowledgement", exact: true });
-    const checkbox = dialog().getByRole("checkbox", { name: /I reviewed this mock acknowledgement/ });
+    const agreement = dialog().getByRole("region", { name: "Closing acknowledgement", exact: true });
+    const checkbox = dialog().getByRole("checkbox", { name: /I confirm this transaction has closed/ });
     await agreement.focus();
     await agreement.press("End");
     await checkbox.click();

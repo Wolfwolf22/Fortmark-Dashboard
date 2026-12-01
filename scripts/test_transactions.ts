@@ -342,7 +342,12 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
       service.indexOf("export async function planStageChange"),
       service.indexOf("export async function commitStageChange")
     );
-    return /insert\(transactionEvents\)/.test(plan) && /insert\(auditEvents\)/.test(plan);
+    const history = service.slice(
+      service.indexOf("export function transactionStageHistoryWrites"),
+      service.indexOf("export async function planStageChange")
+    );
+    return /\.\.\.transactionStageHistoryWrites\(ctx, row\.id, safe\)/.test(plan) &&
+      /insert\(transactionEvents\)/.test(history) && /insert\(auditEvents\)/.test(history);
   })());
   check("history metadata is scrubbed", /FORBIDDEN_META/.test(service));
   check("closing stamps the closed date", /closedDate: to === "closed" \? today/.test(service));
@@ -415,13 +420,24 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
     code.indexOf("export async function commitStageChange")
   );
   const manual = code.slice(code.indexOf("export async function changeStage"));
+  // The stage values and the two history inserts live in shared helpers that
+  // the plan calls; the checks below read both, not the plan's text alone.
+  const values = code.slice(
+    code.indexOf("export function transactionStageValues"),
+    code.indexOf("export function transactionStageHistoryWrites")
+  );
+  const history = code.slice(
+    code.indexOf("export function transactionStageHistoryWrites"),
+    code.indexOf("export async function planStageChange")
+  );
 
   check("one function owns authorization, validation and the writes",
     /visibleTo\(ctx\.actor\)/.test(plan) && /canSee\(ctx\.actor, row\)/.test(plan) &&
       /canWrite\(ctx\.actor, row\)/.test(plan) && /canTransition\(from, to\)/.test(plan));
   check("the plan carries all three required writes",
-    /update\(transactions\)/.test(plan) && /insert\(transactionEvents\)/.test(plan) &&
-      /insert\(auditEvents\)/.test(plan));
+    /update\(transactions\)\.set\(transactionStageValues\(ctx, row, to, next, now\)\)/.test(plan) &&
+      /\.\.\.transactionStageHistoryWrites\(ctx, row\.id, safe\)/.test(plan) &&
+      /insert\(transactionEvents\)/.test(history) && /insert\(auditEvents\)/.test(history));
   check("the plan performs no write of its own",
     !/await ctx\.db\.update/.test(plan) && !/await ctx\.db\.insert/.test(plan));
   check("the manual path commits them atomically, not one by one",
@@ -438,19 +454,23 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
   check("no create or stage path swallows a required history write", !svc.includes("History must never break the write it describes"));
 
   check("closing still stamps the closed date",
-    /closedDate: to === "closed" \? today : row\.closedDate/.test(plan));
+    /closedDate: to === "closed" \? today : row\.closedDate/.test(values));
   check("another terminal stage still stamps the cancelled date",
-    /cancelledDate: isTerminalStage\(to\) && to !== "closed" \? today : row\.cancelledDate/.test(plan));
+    /cancelledDate: isTerminalStage\(to\) && to !== "closed" \? today : row\.cancelledDate/.test(values));
   check("a stage change touches no money, party or deadline",
-    !/contractPriceCents|commission|transactionParties|transactionDeadlines/.test(plan));
+    !/contractPriceCents|commission|transactionParties|transactionDeadlines/.test(plan + values + history));
   check("exactly one domain event and one audit event are planned",
-    (plan.match(/eventType: "transaction_stage_changed"/g) ?? []).length === 2);
+    (plan.match(/transactionStageHistoryWrites\(/g) ?? []).length === 1 &&
+      (history.match(/insert\(transactionEvents\)/g) ?? []).length === 1 &&
+      (history.match(/insert\(auditEvents\)/g) ?? []).length === 1 &&
+      /eventType: "transaction_stage_changed"/.test(history));
 
   check("a manual change records no mechanism",
     /mechanism === "manual" \? \{\} :/.test(plan));
   check("the human remains the actor",
-    (plan.match(/actorUserId: ctx\.actor\.userId/g) ?? []).length >= 2 &&
-      /updatedByUserId: ctx\.actor\.userId/.test(plan));
+    /const fields = \{[^}]*actorUserId: ctx\.actor\.userId/.test(history) &&
+      (history.match(/\.\.\.fields/g) ?? []).length === 2 &&
+      /updatedByUserId: ctx\.actor\.userId/.test(values));
   check("the caller cannot supply the actor or the current stage",
     !/options\.actor/.test(plan) && !/options\.from/.test(plan) &&
       /const from = row\.stage as TransactionStage/.test(plan));

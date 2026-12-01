@@ -152,7 +152,7 @@ try {
     && !(await getBrokerReviewQueue(brokerCtx)).items.length && !(await getBrokerReviewQueue(ownerCtx)).mine.length);
   check("closing stage event captures the actual date, later approval time, and agent acknowledgment evidence", closedEvent?.safeMetadata?.closingReviewId === lastApproval && closedEvent.safeMetadata?.actualClosingDate === actualClosingDate && closedEvent.createdAt.toISOString() === approvedAt.toISOString()
     && closedEvent.actorUserId === broker.userId && closedEvent.safeMetadata?.acknowledgedByUserId === owner.userId
-    && closedEvent.safeMetadata?.acknowledgedAt === now.toISOString() && closedEvent.safeMetadata?.mockAcknowledgementVersion === CLOSE_ACKNOWLEDGEMENT_VERSION);
+    && closedEvent.safeMetadata?.acknowledgedAt === now.toISOString() && closedEvent.safeMetadata?.acknowledgementVersion === CLOSE_ACKNOWLEDGEMENT_VERSION);
   check("retry of broker approval recovers the closed file without writing a second close event", value(await mutateClosingReview(brokerCtx, transactionId, accept, approvedAt)).transaction.stage === "closed"
     && (await db.select().from(transactionEvents).where(eq(transactionEvents.transactionId, transactionId))).filter(event => event.safeMetadata?.to === "closed").length === 1);
   check("stored history retains each review without including private notes or reasons in generic events", (await db.select().from(transactionClosingReviews)).length === 3 && !JSON.stringify(events).includes("First private submission") && !JSON.stringify(events).includes("Replace the document"));

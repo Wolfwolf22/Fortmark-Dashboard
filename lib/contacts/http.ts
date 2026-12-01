@@ -7,15 +7,23 @@ import "server-only";
  */
 import { NextResponse } from "next/server";
 import { currentUser } from "@clerk/nextjs/server";
-import { contactsDatabaseEnabled } from "../flags.ts";
+import { contactsDatabaseEnabled, type EnvLike } from "../flags.ts";
 import { resolveActor, type Ctx, type ServiceFailure } from "./service.ts";
 
 export const NO_STORE = { "Cache-Control": "private, no-store" } as const;
 
-export type ContactsSource = "db" | "sample";
+export type ContactsSource = "db" | "sample" | "not_configured";
 
-export function contactsSource(): ContactsSource {
-  return contactsDatabaseEnabled() ? "db" : "sample";
+/**
+ * Production never falls back to invented people. With the database flag off
+ * or mistyped (or the profile kill switch thrown) it reports `not_configured`:
+ * the routes fail closed through `resolveActor`'s "disabled" answer, with no
+ * database traffic, and /api/health says so. The labelled sample set remains
+ * for every other environment.
+ */
+export function contactsSource(env: EnvLike = process.env): ContactsSource {
+  if (contactsDatabaseEnabled(env)) return "db";
+  return env.VERCEL_ENV === "production" ? "not_configured" : "sample";
 }
 
 export function failure(reason: ServiceFailure): NextResponse {

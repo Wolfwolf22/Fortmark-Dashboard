@@ -11,7 +11,7 @@ import { canSee, canWrite } from "./domain.ts";
 import { getTransactionWorkspace } from "./workspace-service.ts";
 import type { TransactionWorkspace } from "./workspace-domain.ts";
 import { ACTIVE_STAGES, type TransactionStage } from "./stages.ts";
-import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "./close-acknowledgement.ts";
+import { RECORDED_CLOSE_ACKNOWLEDGEMENT_VERSIONS } from "./close-acknowledgement.ts";
 import { readLatestDocumentVersions, readReviewDocumentVersions } from "./document-center-service.ts";
 import {
   checklistGateSql, isTransactionGuardConflict, nextTransactionRevision, transactionActorGuard,
@@ -41,7 +41,7 @@ function stateOf(round: StoredReviewState | undefined, stage: TransactionStage, 
 function validSubmissionGuard() {
   return and(
     isNotNull(transactionClosingReviews.actualClosingDate),
-    eq(transactionClosingReviews.acknowledgementVersion, CLOSE_ACKNOWLEDGEMENT_VERSION),
+    inArray(transactionClosingReviews.acknowledgementVersion, [...RECORDED_CLOSE_ACKNOWLEDGEMENT_VERSIONS]),
     isNotNull(transactionClosingReviews.acknowledgedAt),
   );
 }
@@ -170,13 +170,13 @@ export async function mutateClosingReview(ctx: TransactionContext, id: string, i
   const readinessGuard = requiresReadyFile ? checklistGateSql(id, "closing_prep", "closed") : sql`true`;
   const safe = {
     action: `${d.action}_closing_review`, fields: ["closingReview"], reviewId,
-    ...(d.action === "submit" ? { mockAcknowledgementVersion: d.closeAcknowledgement.version, acknowledgedAt: now.toISOString() } : {}),
+    ...(d.action === "submit" ? { acknowledgementVersion: d.closeAcknowledgement.version, acknowledgedAt: now.toISOString() } : {}),
     ...(snapshot.length ? { submittedDocumentCount: snapshot.length } : {}),
     ...(returnedVersionIds.length ? { returnedDocumentCount: returnedVersionIds.length } : {}),
   };
   const stageHistory = d.action === "approve" ? transactionStageHistoryWrites(ctx, id, {
     from: row.stage, to: "closed", closingReviewId: reviewId, actualClosingDate: d.actualClosingDate,
-    mockAcknowledgementVersion: latest?.acknowledgementVersion,
+    acknowledgementVersion: latest?.acknowledgementVersion,
     acknowledgedAt: latest?.acknowledgedAt?.toISOString(),
     acknowledgedByUserId: latest?.submittedByUserId,
   }, now) : [];

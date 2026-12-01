@@ -60,7 +60,8 @@ export function professionalProfileUiEnabled(env: EnvLike = process.env): boolea
  *
  * Requires the profile database flag: transactions are owned by
  * `dashboard_users` rows, and without those there is nobody to own them.
- * Off ⇒ the transactions screen keeps the labelled sample set.
+ * Off ⇒ the transactions screen keeps the labelled sample set, except in
+ * Production, where it reports not configured (see `transactionsSource`).
  */
 export function transactionsDatabaseEnabled(env: EnvLike = process.env): boolean {
   return enabled("TRANSACTIONS_DATABASE_ENABLED", env) && profileDatabaseEnabled(env);
@@ -69,7 +70,8 @@ export function transactionsDatabaseEnabled(env: EnvLike = process.env): boolean
 /**
  * Read/write brokerage contacts (leads, clients, past clients) in the database.
  * Requires the profile database flag for the same reason transactions do.
- * Off ⇒ the leads screen keeps the labelled sample set.
+ * Off ⇒ the leads screen keeps the labelled sample set, except in
+ * Production, where it reports not configured (see `contactsSource`).
  */
 export function contactsDatabaseEnabled(env: EnvLike = process.env): boolean {
   return enabled("CONTACTS_DATABASE_ENABLED", env) && profileDatabaseEnabled(env);

@@ -425,7 +425,7 @@ export function mutatePreviewClosingReview(id, input, now = new Date(), packetDe
       row.stage = "closed";
       row.closedDate = actualClosingDate;
       event(bundle, "stage", ["stage", "closedDate"], now, {
-        fromStage: "closing_prep", toStage: "closed", actualClosingDate, mockAcknowledgementVersion: acknowledgementVersion, acknowledgedAt,
+        fromStage: "closing_prep", toStage: "closed", actualClosingDate, acknowledgementVersion, acknowledgedAt,
       });
     }
     save(bundle, started, action);
@@ -475,7 +475,7 @@ export function changePreviewTransactionStage(id, input, now = new Date()) {
     if(["cancelled","fell_through","withdrawn"].includes(value.stage)&&!value.reason?.trim())fail("terminal_reason_required",409);
     if (checklistMissingStages(bundle.checklist, from, value.stage).length) fail("checklist_not_ready", 409);
     if (checklistBlockers(bundle.checklist.map(item=>({...item,attachments:(item.attachments||[]).filter(file=>!file.removedAt)})), from, value.stage).length) fail("checklist_incomplete", 409);
-    Object.assign(bundle.row, { stage: value.stage, updatedAt: nextSampleRevision(bundle.row.updatedAt), updatedByUserId: SAMPLE_ACTOR.userId, ...(value.stage === "closed" ? { closedDate: calendarDayKey(now) } : isTerminalStage(value.stage) ? { cancelledDate: calendarDayKey(now) } : {}) }); if(value.reason){bundle.privateNotes??=[];bundle.privateNotes.push({id:crypto.randomUUID(),authorUserId:SAMPLE_ACTOR.userId,body:`${value.stage}: ${value.reason}`,createdAt:now.toISOString(),updatedAt:bundle.row.updatedAt,removedAt:null});} event(bundle, "stage", [], now, { fromStage: from, toStage: value.stage,...value.stage==="closed"?{mockAcknowledgementVersion:CLOSE_ACKNOWLEDGEMENT_VERSION}:{} }); save(bundle, started, "stage"); return project(bundle, now); });
+    Object.assign(bundle.row, { stage: value.stage, updatedAt: nextSampleRevision(bundle.row.updatedAt), updatedByUserId: SAMPLE_ACTOR.userId, ...(value.stage === "closed" ? { closedDate: calendarDayKey(now) } : isTerminalStage(value.stage) ? { cancelledDate: calendarDayKey(now) } : {}) }); if(value.reason){bundle.privateNotes??=[];bundle.privateNotes.push({id:crypto.randomUUID(),authorUserId:SAMPLE_ACTOR.userId,body:`${value.stage}: ${value.reason}`,createdAt:now.toISOString(),updatedAt:bundle.row.updatedAt,removedAt:null});} event(bundle, "stage", [], now, { fromStage: from, toStage: value.stage,...value.stage==="closed"?{acknowledgementVersion:CLOSE_ACKNOWLEDGEMENT_VERSION}:{} }); save(bundle, started, "stage"); return project(bundle, now); });
 }
 export function mutatePreviewTransactionChecklist(id, input, now = new Date()) {
   writeMode(id); const value = parse(transactionChecklistMutationSchema, input), action = `${value.action}_checklist`;

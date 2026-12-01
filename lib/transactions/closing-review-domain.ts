@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { calendarDayKey, isValidCalendarDay } from "./calendar-days.ts";
-import { CLOSE_ACKNOWLEDGEMENT_VERSION, closeAcknowledgementSchema } from "./close-acknowledgement.ts";
+import { closeAcknowledgementSchema, isRecordedCloseAcknowledgementVersion } from "./close-acknowledgement.ts";
 import type { TransactionSide } from "../data/types.ts";
 import type { TransactionStage } from "./stages.ts";
 import { MAX_CLOSING_DOCUMENTS } from "./document-center-domain.ts";
@@ -63,7 +63,7 @@ export function closingReviewStatus(round: { status: ClosingReviewRoundStatus; f
   if (round.status === "returned" || stage === "closed" && round.status === "approved") return round.status;
   return round.status === "pending" && stage === "closing_prep" && Date.parse(round.fileRevision) === Date.parse(fileRevision)
     && Boolean(round.actualClosingDate && isValidCalendarDay(round.actualClosingDate))
-    && round.acknowledgementVersion === CLOSE_ACKNOWLEDGEMENT_VERSION && Boolean(round.acknowledgedAt && Number.isFinite(Date.parse(round.acknowledgedAt)))
+    && isRecordedCloseAcknowledgementVersion(round.acknowledgementVersion) && Boolean(round.acknowledgedAt && Number.isFinite(Date.parse(round.acknowledgedAt)))
     ? "pending" : "needs_resubmission";
 }
 

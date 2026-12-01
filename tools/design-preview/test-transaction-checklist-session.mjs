@@ -31,7 +31,7 @@ globalThis.fetch = async (input, init = {}) => { calls.push({ path: String(input
 const mode = value => { window.location.search = `?scenario=${value}&view=%2Ftransactions`; };
 const refused = (fn, status, code) => assert.rejects(fn, error => error.status === status && (!code || error.code === code));
 const mutation = (workspace, item, action = "complete") => ({ requestId: crypto.randomUUID(), expectedUpdatedAt: workspace.updatedAt, itemId: item.id, expectedItemUpdatedAt: item.updatedAt, action });
-const advance = (workspace, stage) => api.updateTransactionStage(workspace.transaction.id, stage, { requestId: crypto.randomUUID(), expectedUpdatedAt: workspace.updatedAt,...stage==="closed"?{closeAcknowledgement:{version:"fortmark-close-mock-v1",reviewedToEnd:true,acknowledged:true}}:{},...(["cancelled","fell_through","withdrawn"].includes(stage)?{reason:"Synthetic exit review"}:{}) });
+const advance = (workspace, stage) => api.updateTransactionStage(workspace.transaction.id, stage, { requestId: crypto.randomUUID(), expectedUpdatedAt: workspace.updatedAt,...stage==="closed"?{closeAcknowledgement:{version:"fortmark-close-v1",reviewedToEnd:true,acknowledged:true}}:{},...(["cancelled","fell_through","withdrawn"].includes(stage)?{reason:"Synthetic exit review"}:{}) });
 async function completeRequired(workspace, target) {
   for (const item of checklistBlockers(workspace.checklist.items, workspace.transaction.stage, target)) workspace = await api.mutateTransactionChecklist(workspace.transaction.id, mutation(workspace, item));
   return workspace;

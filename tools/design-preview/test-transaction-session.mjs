@@ -110,7 +110,7 @@ assert.equal(getPreviewMetrics().transactions.data.projectedCommissionCents, rea
 assert(attentionBefore.some(item => item.id === `deadline:${today.id}`)); groups++;
 
 let closing = await completeRequired(await api.getTransactionWorkspace("sample-closing"), "closed"); const untouchedDeadlines = JSON.stringify(closing.deadlines), beforeClose = getPreviewMetrics().transactions.data.activeCount;
-const closeAcknowledgement={version:"fortmark-close-mock-v1",reviewedToEnd:true,acknowledged:true};
+const closeAcknowledgement={version:"fortmark-close-v1",reviewedToEnd:true,acknowledged:true};
 const stageInput = Object.freeze({ requestId: crypto.randomUUID(), expectedUpdatedAt: closing.updatedAt,closeAcknowledgement }), closed = await api.updateTransactionStage(closing.transaction.id, "closed", stageInput);
 closing = await api.getTransactionWorkspace(closing.transaction.id); assert.equal(closed.stage, "closed"); assert.equal(JSON.stringify(closing.deadlines), untouchedDeadlines); assert.equal(closing.canEdit, false);
 assert.equal(getPreviewMetrics().transactions.data.activeCount, beforeClose - 1); assert(getPreviewMetrics().activity.data.some(item => item.kind === "transaction_closed"));

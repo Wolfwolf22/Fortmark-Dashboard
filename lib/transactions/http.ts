@@ -11,15 +11,22 @@ import "server-only";
  * with a reason the screen can explain.
  */
 import { NextResponse } from "next/server";
-import { transactionsDatabaseEnabled } from "../flags.ts";
+import { transactionsDatabaseEnabled, type EnvLike } from "../flags.ts";
 import { resolveActor, type ServiceFailure } from "./service.ts";
 
 export const NO_STORE = { "Cache-Control": "private, no-store" } as const;
 
-export type TransactionsSource = "db" | "sample";
+export type TransactionsSource = "db" | "sample" | "not_configured";
 
-export function transactionsSource(): TransactionsSource {
-  return transactionsDatabaseEnabled() ? "db" : "sample";
+/**
+ * Production never falls back to invented deals: a flag that is off, mistyped
+ * or vetoed by the profile kill switch reports `not_configured`, and the routes
+ * fail closed through `resolveActor`'s "disabled" answer without touching the
+ * database. The labelled sample set remains outside Production.
+ */
+export function transactionsSource(env: EnvLike = process.env): TransactionsSource {
+  if (transactionsDatabaseEnabled(env)) return "db";
+  return env.VERCEL_ENV === "production" ? "not_configured" : "sample";
 }
 
 export function failure(reason: ServiceFailure): NextResponse {
@@ -49,7 +56,8 @@ export function failure(reason: ServiceFailure): NextResponse {
       return NextResponse.json({ error: "invalid_assignee" }, { status: 400, headers: NO_STORE });
     case "disabled":
       // Never reached when the route serves the sample set; kept so a route
-      // that forgets to branch on source fails closed rather than open.
+      // that forgets to branch on source, or a Production deployment whose
+      // flag is off (`not_configured`), fails closed rather than open.
       return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_STORE });
     default:
       return NextResponse.json({ error: "Service unavailable" }, { status: 503, headers: NO_STORE });
