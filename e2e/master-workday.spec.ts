@@ -111,6 +111,7 @@ async function createTransactionThroughUi(address: string, closeDay: string | nu
   await gotoReady(page, "/dashboard/transactions", page.getByRole("radio", { name: "Board" }));
   const dlg = await openQuickCreate("Transaction");
   await dlg.getByLabel("Property address").fill(address);
+  await dlg.getByLabel("City").fill("Fort Lauderdale");
   await dlg.getByLabel("Client").fill(`Workday Client ${TAG}`);
   await dlg.getByLabel("Contract price").fill("525000");
   if (closeDay) await dlg.getByLabel("Close date (optional)").fill(closeDay);

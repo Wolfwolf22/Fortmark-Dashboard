@@ -8,7 +8,7 @@ import {fileURLToPath} from "node:url";
 const root=fileURLToPath(new URL("../",import.meta.url)),temp=mkdtempSync(join(tmpdir(),"fortmark-gc-view-"));
 try {
  const entry=`
-import assert from "node:assert/strict";import React from "react";import {renderToStaticMarkup} from "react-dom/server";
+import assert from "node:assert/strict";import {readFileSync} from "node:fs";import React from "react";import {renderToStaticMarkup} from "react-dom/server";
 import {TransactionCreateFields} from "./components/layout/quick-create-dialog";
 import {GcTransactionWorkspace,GcTransactionList} from "./components/transactions/gc-workspace";
 import {TransactionWorkspaceView as TransactionWorkspace} from "./components/transactions/transaction-workspace";
@@ -34,6 +34,7 @@ check("GC creation asks only property address and client after side",()=>{const 
 check("GC address and client are labelled required inputs",()=>{const html=fields();for(const field of["address","client"]){assert.match(html,new RegExp('for="qc-'+field+'"'));assert.match(html,new RegExp('<input[^>]*id="qc-'+field+'"[^>]*required=""'));}});
 check("a preselected client submits its contact ID without a second name field",()=>{const html=fields({preselected:{id:contactId,name:"Selected stored client"}});assert.match(html,/Selected stored client/);assert.match(html,new RegExp('name="contactId"[^>]*value="'+contactId+'"'));assert.doesNotMatch(html,/name="client"/);assert.doesNotMatch(html,/name="city"/);});
 check("ordinary real estate creation retains price city and optional close date",()=>{const html=fields({side:"buyer"});for(const name of["address","city","price","closeDate"])assert.match(html,new RegExp('name="'+name+'"'));assert.match(html,/Contract price/);assert.match(html,/Close date/);});
+check("ordinary real estate creation requires a city instead of substituting one",()=>{const html=fields({side:"buyer"});assert.match(html,/<input[^>]*id="qc-city"[^>]*required=""/);assert.match(html,/for="qc-city">City<span aria-hidden="true"[^>]*> \\*<\\/span>/);const source=readFileSync("components/layout/quick-create-dialog.tsx","utf8");assert.doesNotMatch(source,/get\\("city"\\)\\s*\\|\\|/);});
 check("controlled side selection accepts GC and ignores empty mount events",()=>{const calls=[],tree=TransactionCreateFields({side:"buyer",onSideChange:value=>calls.push(value)}),select=tree.props.children[0].props.children.find(child=>child?.props?.name==="side");select.props.onValueChange("");select.props.onValueChange("gc");assert.deepEqual(calls,["gc"]);assert.equal(select.props.value,"buyer");});
 check("busy creation disables the input fieldset",()=>{assert.match(fields({disabled:true}),/^<fieldset disabled=""/);});
 check("GC workspace shows entered property client and deliberately empty checklist",()=>{const html=gcView();for(const label of[gc.address,gc.clientName,"General contractor","Setup pending","No checklist items yet"])assert.match(html,new RegExp(label));assert.match(html,/Project requirements and workflow have not been defined/);assert.doesNotMatch(text(html),/0 of 0|0\\/0|complete|commission|Contract price|Deadlines|MLS property|Showing tour|Vendors|Add task|Transaction setup/i);});

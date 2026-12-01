@@ -481,6 +481,7 @@ test.describe("agent: authorization, display and layout", () => {
       }).toPass({ timeout: 60_000 });
       const dlg = page.getByRole("dialog", { name: "New transaction" });
       await dlg.getByLabel("Property address").fill(address);
+      await dlg.getByLabel("City").fill("Fort Lauderdale");
       await dlg.getByLabel("Client").fill(`FU Client ${TAG}`);
       await dlg.getByLabel("Contract price").fill("450000");
       if (closeDay) await dlg.getByLabel("Close date (optional)").fill(closeDay);
