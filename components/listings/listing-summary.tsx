@@ -5,8 +5,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { LISTING_STATUS_PILL, StatusPill } from "@/components/ui/status-pill";
 import type { Agent, Listing } from "@/lib/data/types";
-import { formatCurrency, formatDate, initials } from "@/lib/utils";
-import { PROPERTY_TYPE_LABELS, formatSqft } from "./listing-meta";
+import { formatCurrency, initials } from "@/lib/utils";
+import { PROPERTY_TYPE_LABELS, formatListingDate, formatSqft } from "./listing-meta";
 
 /**
  * The right-hand summary panel on the listing detail page: status, price,
@@ -55,7 +55,7 @@ export function ListingSummary({
       label: "Days on market",
       value: listing.daysOnMarket !== undefined ? String(listing.daysOnMarket) : "—",
     },
-    { label: "Listed", value: listing.listedDate ? formatDate(listing.listedDate) : "—" },
+    { label: "Listed", value: formatListingDate(listing.listedDate) },
   ];
 
   return (
@@ -78,7 +78,7 @@ export function ListingSummary({
                 <span className="line-through tabular">
                   {formatCurrency(listing.listPrice)}
                 </span>
-                {listing.closedDate && <> · closed {formatDate(listing.closedDate)}</>}
+                {listing.closedDate && <> · closed {formatListingDate(listing.closedDate)}</>}
               </p>
             </>
           ) : (

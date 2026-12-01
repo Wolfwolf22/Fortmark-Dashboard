@@ -198,7 +198,13 @@ const FULL: Row = {
   check("status and type map", l?.status === "closed" && l?.propertyType === "singleFamily");
   check("closed price and date carry", l?.closedPrice === 1250000 && l?.closedDate?.startsWith("2026-08-01") === true);
   check("numbers carry", l?.beds === 4 && l?.baths === 3 && l?.sqft === 2450 && l?.lotSqft === 8500 && l?.yearBuilt === 1998 && l?.daysOnMarket === 24);
-  check("listed date is ISO", l?.listedDate === new Date("2026-06-15").toISOString());
+  check("listed date stays the stated calendar day", l?.listedDate === "2026-06-15");
+  check("close date stays the stated calendar day", l?.closedDate === "2026-08-01");
+  check("price events carry calendar days, not UTC midnight instants",
+    l?.priceHistory[0]?.date === "2026-06-15" && l?.priceHistory[1]?.date === "2026-08-01");
+  check("a date field sent as a timestamp keeps its stated day",
+    toListing({ ...FULL, ListingContractDate: "2026-06-15T00:00:00Z" })?.listedDate === "2026-06-15");
+  check("an impossible calendar day is not invented", toListing({ ...FULL, ListingContractDate: "2026-02-30" })?.listedDate === "");
   check("coordinates carry", l?.coordinates?.lat === 26.15 && l?.coordinates?.lng === -80.12);
   check("source is mls", l?.source === "mls");
   check("agent is absent when the feed does not carry it", l?.listingAgent === undefined);

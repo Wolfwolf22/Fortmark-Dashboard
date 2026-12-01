@@ -9,6 +9,8 @@ import type {
   ListingStatus,
   PropertyType,
 } from "@/lib/data/types";
+import { isCalendarDay } from "@/lib/metrics/business-day";
+import { formatDate } from "@/lib/utils";
 
 export const PROPERTY_TYPE_LABELS: Record<PropertyType, string> = {
   singleFamily: "Single family",
@@ -74,6 +76,22 @@ export const PRICE_EVENT_LABELS: Record<
   increased: "Increased",
   closed: "Closed",
 };
+
+/**
+ * A listing date as "Nov 14, 2026". MLS dates are calendar days
+ * (`2026-11-14`) and read as that day in every timezone; a timestamp (sample
+ * rows) is shown in the viewer's own day, as before.
+ */
+export function formatListingDate(value: string | undefined): string {
+  if (!value) return "—";
+  if (!isCalendarDay(value)) return formatDate(value);
+  return new Date(`${value}T12:00:00.000Z`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
 
 export const LISTINGS_PAGE_SIZE = 12;
 
