@@ -11,7 +11,7 @@ import {
 import { isRecordId } from "../db/ids.ts";
 import { createPayloadHash, revisionMatches } from "../contacts/reliability.ts";
 import { detectTransactionAttachment, MAX_TRANSACTION_ATTACHMENT_BYTES, normalizeTransactionAttachmentFilename, type TransactionAttachmentContentType } from "./attachment-format.ts";
-import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "./close-acknowledgement.ts";
+import { RECORDED_CLOSE_ACKNOWLEDGEMENT_VERSIONS } from "./close-acknowledgement.ts";
 import { CLOSING_REVIEW_SIDES, isClosingReviewSide } from "./closing-review-domain.ts";
 import { canWrite } from "./domain.ts";
 import {
@@ -44,7 +44,7 @@ export function closingDocumentCurrentPending(row: Pick<TransactionRow, "id" | "
   return and(
     sql`${row.stage === "closing_prep" && row.closingReviewRequired}::boolean`,
     eq(reviews.transactionId, row.id), eq(reviews.fileRevision, row.updatedAt), eq(reviews.status, "pending"),
-    isNotNull(reviews.actualClosingDate), eq(reviews.acknowledgementVersion, CLOSE_ACKNOWLEDGEMENT_VERSION),
+    isNotNull(reviews.actualClosingDate), inArray(reviews.acknowledgementVersion, [...RECORDED_CLOSE_ACKNOWLEDGEMENT_VERSIONS]),
     isNotNull(reviews.acknowledgedAt),
   );
 }

@@ -414,7 +414,7 @@ export async function planStageChange(
   // A manual change records exactly what it always recorded, so existing
   // history stays comparable.
   const extra = mechanism === "manual" ? {} : { mechanism, ...(options.metadata ?? {}) };
-  const safe = {...scrub({ from, to, ...extra }),...(to==="closed"?{mockAcknowledgementVersion:CLOSE_ACKNOWLEDGEMENT_VERSION,acknowledgedAt:now.toISOString()}:{}),...(options.reason?{fields:["terminalReason"]}:{})};
+  const safe = {...scrub({ from, to, ...extra }),...(to==="closed"?{acknowledgementVersion:CLOSE_ACKNOWLEDGEMENT_VERSION,acknowledgedAt:now.toISOString()}:{}),...(options.reason?{fields:["terminalReason"]}:{})};
 
   return {
     ok: true,
