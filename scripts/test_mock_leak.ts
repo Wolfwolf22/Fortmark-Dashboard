@@ -289,6 +289,21 @@ check("Reports decides before it renders five generated cards", (() => {
   );
 })());
 
+check("Settings › Notifications offers no delivery switches it cannot honour", (() => {
+  const src = code("components/settings/notifications-section.tsx");
+  return (
+    src.includes('useSubsystem("notifications")') &&
+    src.includes('state !== "sample"') &&
+    /<SubsystemNotConnected subsystem="notifications"/.test(src) &&
+    src.includes("<SampleDataNotice")
+  );
+})());
+
+check("Documents points to each transaction's Document Center", (() => {
+  const src = code("app/(app)/documents/page.tsx");
+  return src.includes("Document Center") && src.includes("href={ROUTES.transactions}");
+})());
+
 check("an unanswered availability question leaves Reports silent", (() => {
   const src = code("components/common/subsystem-state.tsx");
   return /state: !error && data \? data\[subsystem\] : "not_configured"/.test(src);
