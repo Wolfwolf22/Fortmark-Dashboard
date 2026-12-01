@@ -6,13 +6,28 @@
  * which is provider-agnostic by design.
  */
 import * as React from "react";
-import { Sparkles } from "lucide-react";
+import { MessagesSquare, Plus, Sparkles } from "lucide-react";
 import { ActionCard } from "@/components/ai/action-card";
 import { Composer } from "@/components/ai/composer";
 import { MessageBubble } from "@/components/ai/message-bubble";
 import { ThreadSidebar } from "@/components/ai/thread-sidebar";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { ChatError, sendMessage } from "@/lib/ai/client";
 import { fetchPendingActions } from "@/lib/ai/actions/client";
 import type { PreparedAction } from "@/lib/ai/actions/contract";
@@ -34,6 +49,10 @@ export default function Page() {
   const [streamingId, setStreamingId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [mounted, setMounted] = React.useState(false);
+  /** Below lg the conversation list lives in a sheet instead of the aside. */
+  const [threadsOpen, setThreadsOpen] = React.useState(false);
+  /** A delete waits here for confirmation; a removed thread cannot come back. */
+  const [pendingDelete, setPendingDelete] = React.useState<{ id: string; title: string } | null>(null);
 
   /**
    * Proposals the server says are waiting for this user.
@@ -184,8 +203,15 @@ export default function Page() {
   }
 
   function handleDelete(id: string) {
-    if (id === activeId) stop();
-    deleteThread(id);
+    const thread = threads.find((t) => t.id === id);
+    if (thread) setPendingDelete({ id: thread.id, title: thread.title });
+  }
+
+  function confirmDelete() {
+    if (!pendingDelete) return;
+    if (pendingDelete.id === activeId) stop();
+    deleteThread(pendingDelete.id);
+    setPendingDelete(null);
   }
 
   const showSuggestions = messages.length === 0 && !streamingId;
@@ -206,6 +232,22 @@ export default function Page() {
       {/* min-w-0: without it the flex item refuses to shrink below the
           intrinsic width of a wide markdown table, overflowing on mobile. */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* The aside is hidden below lg; without this row a phone or tablet
+            could never leave the persisted active thread. */}
+        <div className="mx-auto flex w-full max-w-3xl flex-none items-center gap-2 pb-3 lg:hidden">
+          <Button variant="outline" size="sm" onClick={() => setThreadsOpen(true)}>
+            <MessagesSquare aria-hidden />
+            Conversations
+          </Button>
+          <p className="hidden min-w-0 flex-1 truncate text-[13px] text-muted-foreground sm:block">
+            {mounted && active ? active.title : ""}
+          </p>
+          <Button variant="outline" size="sm" onClick={handleNew} className="ml-auto">
+            <Plus aria-hidden />
+            New conversation
+          </Button>
+        </div>
+
         <div
           ref={transcriptRef}
           className="min-h-0 min-w-0 flex-1 overflow-y-auto"
@@ -265,6 +307,52 @@ export default function Page() {
           />
         </div>
       </section>
+
+      <Sheet open={threadsOpen} onOpenChange={setThreadsOpen}>
+        <SheetContent side="left" className="flex flex-col gap-4 p-5 pt-6">
+          <SheetHeader className="pr-12">
+            <SheetTitle className="text-base">Conversations</SheetTitle>
+            <SheetDescription className="sr-only">
+              Open an earlier conversation or start a new one.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1">
+            <ThreadSidebar
+              threads={mounted ? threads : []}
+              activeId={activeId}
+              mounted={mounted}
+              onSelect={(id) => {
+                handleSelect(id);
+                setThreadsOpen(false);
+              }}
+              onNew={() => {
+                handleNew();
+                setThreadsOpen(false);
+              }}
+              onDelete={handleDelete}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
+        <DialogContent focusFallback={() => textareaRef.current}>
+          <DialogHeader>
+            <DialogTitle>Delete conversation?</DialogTitle>
+            <DialogDescription>
+              {pendingDelete ? `"${pendingDelete.title}" and everything in it will be removed from this device. This cannot be undone.` : null}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setPendingDelete(null)}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={confirmDelete}>
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

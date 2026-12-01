@@ -402,6 +402,31 @@ await Promise.all(results);
   check("chips do not use exclamation marks or emoji", !/[!\u{1F300}-\u{1FAFF}]/u.test(labels.join(" ") + prompts.join(" ")));
 }
 
+// --- The thread page ---------------------------------------------------------
+//
+// A reply is model text, and model text may carry what a tool read from a
+// record. Nothing in it may make the browser fetch on its own. The page must
+// also be usable below lg, where the conversation aside is hidden.
+{
+  const md = readFileSync("components/ai/markdown.tsx", "utf8");
+  check("assistant markdown never renders a remote image",
+    /img: \(\{ alt \}\) =>/.test(md) && !/<img[\s/]/.test(md));
+  check("assistant links are limited to http(s) and mailto",
+    /url\.protocol === "http:" \|\| url\.protocol === "https:" \|\| url\.protocol === "mailto:"/.test(md) &&
+      /href=\{safe\}/.test(md) && !/href=\{href\}/.test(md));
+  check("assistant links open without an opener or referrer", /rel="noopener noreferrer"/.test(md));
+
+  const page = readFileSync("app/(app)/ai/page.tsx", "utf8");
+  const header = page.slice(page.indexOf("lg:hidden"), page.indexOf("ref={transcriptRef}"));
+  check("below lg the page offers a new conversation and a thread switcher",
+    /onClick=\{handleNew\}/.test(header) && /setThreadsOpen\(true\)/.test(header) &&
+      /<Sheet open=\{threadsOpen\}/.test(page));
+  check("deleting a conversation waits for confirmation",
+    /function handleDelete[\s\S]{0,200}setPendingDelete\(/.test(page) &&
+      !/function handleDelete[\s\S]{0,200}deleteThread\(/.test(page) &&
+      /function confirmDelete[\s\S]{0,200}deleteThread\(pendingDelete\.id\)/.test(page));
+}
+
 // --- Summary ---------------------------------------------------------------
 const total = passed + failures.length;
 console.log(`\n${passed}/${total} assistant checks passed`);

@@ -8,7 +8,8 @@ import { cn, formatRelative } from "@/lib/utils";
 
 /**
  * Conversation list. Threads are ordered most-recent-first by the page;
- * this component only renders and reports intent.
+ * this component only renders and reports intent — a delete is a request the
+ * page confirms, never a removal on its own.
  */
 export function ThreadSidebar({
   threads,
@@ -72,7 +73,9 @@ export function ThreadSidebar({
                     className={cn(
                       "absolute right-1.5 top-1/2 -translate-y-1/2 opacity-0",
                       "transition-opacity duration-150",
-                      "focus-visible:opacity-100 group-hover/thread:opacity-100"
+                      "focus-visible:opacity-100 group-hover/thread:opacity-100",
+                      // No hover on touch screens: the sheet shows it outright.
+                      "[@media(hover:none)]:opacity-100"
                     )}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden />
