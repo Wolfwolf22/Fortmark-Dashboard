@@ -81,9 +81,10 @@ function SortableWidget({ id }: { id: WidgetId }) {
         type="button"
         {...attributes}
         {...listeners}
-        aria-label={`Move ${id} widget`}
+        aria-label={`Move ${def.label} widget`}
+        // Revealed on hover where there is one; always shown on touch screens.
         className={cn(
-          "absolute left-1/2 top-1.5 z-10 -translate-x-1/2 cursor-grab touch-none rounded-md border border-border bg-card px-1.5 py-0.5 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 active:cursor-grabbing",
+          "absolute left-1/2 top-1.5 z-10 -translate-x-1/2 cursor-grab touch-none rounded-md border border-border bg-card px-1.5 py-0.5 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:none)]:opacity-100",
           isDragging && "opacity-100"
         )}
       >

@@ -30,6 +30,7 @@ import {
   signInUrl,
   toSafeOrigin,
 } from "../lib/routes.ts";
+import { allowedOrigins, isAllowedOrigin } from "../lib/auth/request-origin.ts";
 
 let passed = 0;
 const failures: string[] = [];
@@ -332,6 +333,51 @@ check("api path is basePath-consistent", apiPath("/api/x").startsWith(`${BASE_PA
       check(`middleware and dashboard-access agree on clerk keys (case ${i})`,
         localRule(c) === hasClerkKeys(c));
     }
+  }
+
+  // --- Personal-workspace saves accept the origins middleware trusts --------
+  //
+  // The save route used to compare Origin with a literal production URL, so a
+  // preview or local tab was refused and told its sign-in had changed. It now
+  // checks `allowedOrigins()`, which restates middleware's authorized parties;
+  // run middleware's own function so the two cannot drift apart.
+  {
+    const mwParties = mw.match(/function getAuthorizedParties\([\s\S]*?\n}/)?.[0] ?? "";
+    check("middleware states its authorized parties locally", mwParties.length > 0);
+    const middlewareParties = new Function(
+      "process",
+      `${stripTypeScriptTypes(mwParties)}; return getAuthorizedParties;`
+    );
+    const partiesFor = (e: Record<string, string | undefined>) =>
+      (middlewareParties({ env: e }) as () => string[])().map(toSafeOrigin).filter(Boolean).sort();
+    const cases: Record<string, string | undefined>[] = [
+      { NEXT_PUBLIC_APP_URL: "https://app.fortmark.net" },
+      { NEXT_PUBLIC_APP_URL: "https://app.fortmark.net/", CLERK_AUTHORIZED_PARTIES: "https://app.fortmark.net, https://other.example.test" },
+      { NEXT_PUBLIC_APP_URL: "https://fortmark-app-preview.vercel.app", VERCEL_ENV: "preview", VERCEL_URL: "fortmark-dashboard-abc.vercel.app", VERCEL_BRANCH_URL: "fortmark-dashboard-git-x.vercel.app" },
+      { NEXT_PUBLIC_APP_URL: "https://app.fortmark.net", VERCEL_ENV: "production", VERCEL_URL: "fortmark-dashboard.vercel.app" },
+      { NODE_ENV: "development" },
+      {},
+    ];
+    for (const [i, c] of cases.entries()) {
+      check(`workspace save origins match middleware's authorized parties (case ${i})`,
+        JSON.stringify(allowedOrigins(c).sort()) === JSON.stringify(partiesFor(c)));
+    }
+    const prod = { NEXT_PUBLIC_APP_URL: "https://app.fortmark.net" };
+    check("the production origin may save", isAllowedOrigin("https://app.fortmark.net", prod));
+    check("a preview deployment may save to itself",
+      isAllowedOrigin("https://fortmark-dashboard-abc.vercel.app", cases[2]));
+    check("localhost may save in development", isAllowedOrigin("http://localhost:3000", { NODE_ENV: "development" }));
+    check("a Vercel URL is not trusted outside a preview build",
+      !isAllowedOrigin("https://fortmark-dashboard.vercel.app", cases[3]));
+    for (const hostile of [null, "", "null", "https://evil.example", "https://app.fortmark.net.evil.example", "http://app.fortmark.net", "https://app.fortmark.net/dashboard"]) {
+      check(`an untrusted origin cannot save: ${JSON.stringify(hostile)}`, !isAllowedOrigin(hostile, prod));
+    }
+    check("nothing configured fails closed", allowedOrigins({}).length === 0);
+    const route = readFileSync("app/api/personal-workspace/route.ts", "utf8");
+    check("the save route checks the shared origin allowlist, not a literal",
+      route.includes('isAllowedOrigin(request.headers.get("origin"))') && !route.includes('"https://app.fortmark.net"'));
+    check("a refused origin is reported with its own code, not as a sign-in change",
+      /code:ORIGIN_NOT_ALLOWED\},\{status:403/.test(route));
   }
 }
 

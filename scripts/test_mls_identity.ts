@@ -62,6 +62,8 @@ check("one label table serves every surface", Object.keys(ROLE_DISPLAY).length =
 {
   const session = readFileSync("lib/auth/session.ts", "utf8");
   check("session resolves the role from the application record", /resolveActor\(clerkUserId/.test(session) && /displayRole\(\s*await applicationRole\(userId\)/.test(session));
+  // A user can hold org:admin in an org they created; it must never seed a new admin row.
+  check("a Clerk organization role never seeds the bootstrap role", !/orgRole/.test(session) && /resolveRole\(user\.publicMetadata/.test(session));
   const roster = readFileSync("lib/team/roster.ts", "utf8");
   check("Team uses the same label table", /ROLE_LABEL: Record<DbRole, string> = ROLE_DISPLAY/.test(roster));
   const menu = readFileSync("components/layout/user-menu.tsx", "utf8");

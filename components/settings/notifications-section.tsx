@@ -5,8 +5,8 @@
  * Initial render is gated on a mounted flag so stored preferences never
  * cause a hydration mismatch.
  */
-import { useEffect, useState } from "react";
-import { getPersonalStorage } from "@/lib/workspaces/personal-storage";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { getPersonalStorage, personalStoragePhase, subscribePersonalStorage } from "@/lib/workspaces/personal-storage";
 import {
   Card,
   CardContent,
@@ -83,15 +83,23 @@ function readStored(): NotificationPrefs {
 export function NotificationsSection() {
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULTS);
   const [mounted, setMounted] = useState(false);
+  // The app now renders before the account's preferences arrive. Reading
+  // earlier would show defaults and a later toggle would overwrite the saved
+  // set, so the switches wait until the stored values are in.
+  const phase = useSyncExternalStore(subscribePersonalStorage, personalStoragePhase, () => "loading" as const);
+  const loaded = phase === "ready" || phase === "saving";
 
   useEffect(() => {
+    if (!loaded || mounted) return;
     setPrefs(readStored());
     setMounted(true);
-  }, []);
+  }, [loaded, mounted]);
 
   useEffect(() => {
     if (!mounted) return;
     try {
+      // Opening the tab is not a change; only a real toggle is saved.
+      if (JSON.stringify(prefs) === JSON.stringify(readStored())) return;
       getPersonalStorage().setItem(STORAGE_KEY, JSON.stringify(prefs));
     } catch {
       // Storage unavailable — preferences hold for this visit only.

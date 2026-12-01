@@ -1,6 +1,7 @@
 /** In-memory personal definitions backed by the Dashboard's owner-scoped store.
  * No account data is written to localStorage or inferred from legacy browser saves.
  */
+import { ORIGIN_NOT_ALLOWED } from '../auth/request-origin';
 export type SavePhase = 'loading'|'ready'|'saving'|'error'|'conflict'|'signed-out';
 export interface SaveState {phase:SavePhase;message:string}
 export class PersonalStorage implements Storage {
@@ -17,7 +18,7 @@ export class PersonalStorage implements Storage {
   constructor(readonly accountId:string,private namespace:string,private allowedKeys:readonly string[],private endpoint:string,private transport:typeof fetch=(...args)=>fetch(...args)){}
   getSnapshot=()=>this.state;
   subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>{this.listeners.delete(fn);};};
-  private publish(phase:SavePhase,message:string){this.state={phase,message};this.listeners.forEach(fn=>fn());}
+  private publish(phase:SavePhase,message:string){this.state={phase,message};this.listeners.forEach(fn=>fn());if(personal===this)activeListeners.forEach(fn=>fn());}
   get dirty(){return this.generation!==this.savedGeneration;}
   get length(){return Object.keys(this.data).length;}
   key(index:number){return Object.keys(this.data)[index]??null;}
@@ -57,6 +58,11 @@ export class PersonalStorage implements Storage {
         const generation=this.generation;
         const response=await this.transport(this.endpoint,{method:'PUT',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({accountId:this.accountId,namespace:this.namespace,revision:this.revision,data:this.data})});
         if(this.disposed)return;
+        if(response.status===403&&(await response.clone().json().catch(()=>null))?.code===ORIGIN_NOT_ALLOWED){
+          // This page's address may not save. The account is unchanged, so keep the draft and say why.
+          throw new Error('Changes have not reached your account because this address cannot save. Open your Dashboard from its usual address.');
+        }
+        if(this.disposed)return;
         if(response.status===401||response.status===403){this.invalidate();return;}
         if(response.status===409){this.publish('conflict','Your account or workspace changed in another tab. Reload before saving. Unsaved changes remain in this tab.');return;}
         if(!response.ok)throw new Error('Changes have not reached your account. Keep this tab open and retry.');
@@ -74,7 +80,11 @@ export class PersonalStorage implements Storage {
 }
 
 let personal:Storage|null=null;
-export function activatePersonalStorage(storage:Storage|null){personal=storage;}
+const activeListeners=new Set<()=>void>();
+export function activatePersonalStorage(storage:Storage|null){personal=storage;activeListeners.forEach(fn=>fn());}
+/** Save phase of the active personal storage, for components that must wait for the saved values. */
+export function subscribePersonalStorage(fn:()=>void){activeListeners.add(fn);return()=>{activeListeners.delete(fn);};}
+export function personalStoragePhase():SavePhase{return personal instanceof PersonalStorage?personal.getSnapshot().phase:personal?'ready':'loading';}
 export function getPersonalStorage():Storage {
   if(personal)return personal;
   throw new Error('Your personal workspace is loading.');

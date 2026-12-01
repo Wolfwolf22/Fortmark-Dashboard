@@ -24,6 +24,8 @@ import ComplianceWidget from "./widgets/compliance";
 export interface WidgetDef {
   id: WidgetId;
   component: ComponentType;
+  /** The card's visible title, used for the move handle's accessible name. */
+  label: string;
   /** Tailwind col/row span classes for the bento grid. */
   spanClass: string;
 }
@@ -35,41 +37,49 @@ export const WIDGETS: Record<WidgetId, WidgetDef> = {
   compliance: {
     id: "compliance",
     component: ComplianceWidget,
+    label: "Needs attention",
     spanClass: "md:col-span-6 xl:col-span-5",
   },
   "transactions-table": {
     id: "transactions-table",
     component: TransactionsTableWidget,
+    label: "Active transactions",
     spanClass: "md:col-span-6 xl:col-span-7",
   },
   "market-pulse": {
     id: "market-pulse",
     component: MarketPulseWidget,
+    label: "Recent activity",
     spanClass: "md:col-span-3 xl:col-span-4",
   },
   "closed-volume": {
     id: "closed-volume",
     component: ClosedVolumeWidget,
+    label: "Closed volume",
     spanClass: "md:col-span-3 xl:col-span-6",
   },
   "projected-commission": {
     id: "projected-commission",
     component: ProjectedCommissionWidget,
+    label: "Commission closed",
     spanClass: "md:col-span-6 xl:col-span-4",
   },
   "lead-source": {
     id: "lead-source",
     component: LeadSourceWidget,
+    label: "New leads by source",
     spanClass: "md:col-span-3 xl:col-span-6",
   },
   leaderboard: {
     id: "leaderboard",
     component: LeaderboardWidget,
+    label: "Agent leaderboard",
     spanClass: "md:col-span-6 xl:col-span-12",
   },
   "featured-listing": {
     id: "featured-listing",
     component: FeaturedListingWidget,
+    label: "Listings",
     spanClass: "md:col-span-3 xl:col-span-4",
   },
 };

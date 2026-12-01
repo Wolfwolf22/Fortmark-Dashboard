@@ -98,5 +98,32 @@ check("the heading sits outside the transition, so it never fades with a page",
   shell.indexOf("<PageHeading />") < shell.lastIndexOf("<PageTransition>"));
 check("Home's hero is the only other h1 on a section page", !src("components/home/home-hero.tsx").includes('<h1 className="sr-only"') && src("components/home/home-hero.tsx").includes("<h1"));
 
+// --- Personal layout never blanks the app for cosmetic preferences ----------------
+{
+  const personal = src("components/layout/personal-layout.tsx");
+  check("only a sign-in change replaces the app",
+    /if\(state\.phase==='signed-out'\)return <SignInChanged\/>;/.test(personal) && !/state\.phase==='loading'\|\|state\.phase==='signed-out'/.test(personal));
+  check("a failed preferences load shows a banner with Retry over the app",
+    personal.includes("defaults are shown") && /\{children\}<\/>;/.test(personal));
+  check("the sign-in reload stays on this origin", personal.includes("href={BASE_PATH}") && !personal.includes("https://app.fortmark.net"));
+  check("notification switches wait for the saved values", src("components/settings/notifications-section.tsx").includes("useSyncExternalStore(subscribePersonalStorage, personalStoragePhase"));
+}
+
+// --- Create actions open the dialog, for people who can create ---------------------
+{
+  const palette = src("components/layout/command-palette.tsx");
+  const brief = src("components/home/daily-brief.tsx");
+  check("⌘K create actions open quick-create rather than a list page",
+    palette.includes("onSelect={() => create(action.kind)}") && /setQuickCreate\(kind\)/.test(palette));
+  check("⌘K create actions follow the New menu's permission rule",
+    palette.includes("canQuickCreate(action.kind, capabilities, role)"));
+  check("Home's first-use prompts open quick-create for people who can create",
+    brief.includes('setQuickCreate("lead")') && brief.includes('setQuickCreate("transaction")') &&
+      brief.includes('canQuickCreate("lead", capabilities, role)') && brief.includes('canQuickCreate("transaction", capabilities, role)'));
+  const grid = src("components/home/bento-grid.tsx");
+  check("the widget move handle is named by the card title and visible without hover",
+    grid.includes("aria-label={`Move ${def.label} widget`}") && grid.includes("[@media(hover:none)]:opacity-100"));
+}
+
 console.log(`\n${passed}/${passed + failures.length} shell checks passed`);
 if (failures.length > 0) process.exit(1);
