@@ -28,10 +28,32 @@ export function failure(reason: ServiceFailure): NextResponse {
       return NextResponse.json({ error: "no_identity" }, { status: 403, headers: NO_STORE });
     case "invalid_transition":
       return NextResponse.json({ error: "invalid_transition" }, { status: 409, headers: NO_STORE });
+    case "engagement_required":
+    case "engagement_acknowledgement_required":
+      return NextResponse.json({ error: reason }, { status: 409, headers: NO_STORE });
+    case "invalid_engagement":
+      return NextResponse.json({ error: reason }, { status: 400, headers: NO_STORE });
+    case "file_too_large":
+      return NextResponse.json({ error: reason }, { status: 413, headers: NO_STORE });
+    case "engagement_not_configured":
+    case "engagement_unavailable":
+      return NextResponse.json({ error: reason }, { status: 503, headers: NO_STORE });
     case "invalid_assignee":
       return NextResponse.json({ error: "invalid_assignee" }, { status: 400, headers: NO_STORE });
     case "invalid_date":
       return NextResponse.json({ error: "invalid_date" }, { status: 400, headers: NO_STORE });
+    case "conflict":
+      return NextResponse.json({ error: "conflict" }, { status: 409, headers: NO_STORE });
+    case "request_conflict":
+      return NextResponse.json({ error: "request_conflict" }, { status: 409, headers: NO_STORE });
+    case "invalid_request":
+      return NextResponse.json({ error: "invalid", fields: ["body"] }, { status: 400, headers: NO_STORE });
+    case "invalid_merge":
+      return NextResponse.json({ error: "invalid", fields: ["merge"] }, { status: 400, headers: NO_STORE });
+    case "invalid_revision":
+      return NextResponse.json({ error: "invalid", fields: ["expectedUpdatedAt"] }, { status: 400, headers: NO_STORE });
+    case "invalid_action":
+      return NextResponse.json({ error: "invalid", fields: ["nextAction"] }, { status: 400, headers: NO_STORE });
     // Field names only — never what was typed.
     case "invalid_name":
       return NextResponse.json({ error: "invalid", fields: ["firstName"] }, { status: 400, headers: NO_STORE });

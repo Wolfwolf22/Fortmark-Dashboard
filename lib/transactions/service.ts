@@ -14,10 +14,12 @@ import { isRecordId } from "../db/ids.ts";
  * further queries keyed by the page's ids — three round trips for a screen,
  * never one per row.
  */
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "../db/client.ts";
 import {
   auditEvents,
+  contacts, dashboardUsers, transactionWriteRequests, transactionChecklistItems, transactionChecklistAttachments,transactionPrivateNotes,
   professionalProfiles,
   transactionDeadlines,
   transactionEvents,
@@ -28,9 +30,16 @@ import {
 import { transactionsDatabaseEnabled, type EnvLike } from "../flags.ts";
 import type { DateRange, Transaction, TransactionFilters, TransactionStage } from "../data/types.ts";
 import { canOwnRecords, isBrokerageAdmin, isPrivileged, resolveActor as resolveBrokerageActor, type Actor } from "../auth/actor.ts";
+import { createPayloadHash, revisionMatches } from "../contacts/reliability.ts";
+import { visibleTo as visibleContacts } from "../contacts/visibility.ts";
+import { calendarDayKey } from "./calendar-days.ts";
+import { createTransactionSchema } from "./validation.ts";
 import { loadContact } from "../contacts/access.ts";
 import { displayName as contactDisplayName } from "../contacts/domain.ts";
-import { ELIGIBLE_STAGE } from "../contacts/eligible.ts";
+import { ELIGIBLE_STAGES } from "../contacts/eligible.ts";
+import { activeEngagementGuard } from "../contacts/engagement-guard.ts";
+import { closeAcknowledgementSchema, CLOSE_ACKNOWLEDGEMENT_VERSION, type CloseAcknowledgement } from "./close-acknowledgement.ts";
+import { isListingSide } from "./workflow-domain.ts";
 import {
   canCreateFor,
   canSee,
@@ -39,7 +48,9 @@ import {
   toTransaction,
   type CreateTransactionInput,
 } from "./domain.ts";
-import { canTransition, isTerminalStage } from "./stages.ts";
+import { canTransition, isTerminalStage, isStage } from "./stages.ts";
+import { checklistRequiredStages, checklistBlockers, checklistMissingStages } from "./checklist-domain.ts";
+import { createGeneralContractorTransaction } from "./gc-service.ts";
 
 /** Keys that must never appear in event metadata. Same rule as audit. */
 const FORBIDDEN_META = /token|secret|cookie|authorization|password|clerk_?user_?id|session/i;
@@ -50,7 +61,7 @@ function scrub(meta: Record<string, unknown> | undefined) {
   for (const [k, v] of Object.entries(meta)) {
     if (FORBIDDEN_META.test(k)) continue;
     if (typeof v === "string" && /^user_[A-Za-z0-9]{8,}$/.test(v)) continue;
-    out[k] = v;
+    if ((k === "from" || k === "to") && typeof v === "string" || k === "mechanism" && v === "ai_assisted" || /Id$/.test(k) && typeof v === "string" && isRecordId(v)) out[k] = v;
   }
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -63,7 +74,13 @@ export type ServiceFailure =
   | "forbidden"
   | "invalid_transition"
   | "invalid_assignee"
-  | "invalid_contact";
+  | "invalid_contact"
+  | "conflict" | "request_conflict" | "invalid_transaction" | "closing_deadline_conflict" | "invalid_deadline_transition" | "checklist_incomplete" | "checklist_not_ready" | "invalid_checklist_transition"
+  | "invalid_attachment" | "file_too_large" | "attachment_required" | "attachment_requires_reopen" | "attachment_not_configured" | "attachment_unavailable" | "attachment_limit" | "vendor_unavailable" | "invalid_vendor_details" | "vendor_detail_not_current"
+  | "invalid_property" | "property_changed" | "property_linked" | "property_import_unavailable" | "property_not_found" | "property_ambiguous" | "property_not_configured" | "property_unavailable" | "invalid_tour_link" | "tour_link_contact_conflict" | "gc_not_configured"
+  | "invalid_closing_review" | "invalid_actual_closing_date" | "actual_closing_date_changed" | "closing_review_not_available" | "closing_review_required"
+  | "document_center_not_available" | "closing_documents_need_replacement"
+  | "invalid_workflow" | "workflow_not_allowed" | "workflow_limit" | "reopen_pending" | "close_ack_required" | "terminal_reason_required";
 
 /** The role a contact takes on the deal, by which side FortMark represents. */
 const CLIENT_PARTY_ROLE: Record<TransactionSideKey, "seller" | "buyer" | "landlord" | "tenant"> = {
@@ -90,9 +107,20 @@ export async function resolveActor(
 /** The visibility predicate, as SQL. Mirrors `canSee` for a query.
  *  Exported so aggregates (lib/transactions/metrics.ts) count exactly the
  *  rows this actor may list — a total is a disclosure like any other. */
-export function visibleTo(actor: Actor) {
-  const tenant = eq(transactions.brokerageKey, actor.brokerageKey);
+export function visibleTo(actor: Actor, includeDeleted = false) {
+  const tenant = and(eq(transactions.brokerageKey, actor.brokerageKey), includeDeleted ? undefined : isNull(transactions.deletedAt));
   return isPrivileged(actor) ? tenant : and(tenant, eq(transactions.agentUserId, actor.userId));
+}
+/** A resolved request actor can become stale while dependent reads are awaiting. */
+export function transactionActorGuard(actor: Actor) {
+  return sql`exists(select 1 from ${dashboardUsers} where ${dashboardUsers.id}=${actor.userId}::uuid and ${dashboardUsers.role}=${actor.role} and ${dashboardUsers.status}='active')`;
+}
+
+async function stillReadable(ctx: { actor: Actor; db: Db }, rows: TransactionRow[], includeDeleted=false): Promise<Set<string>> {
+  if (!rows.length) return new Set();
+  const current = await ctx.db.select({ id: transactions.id, updatedAt: transactions.updatedAt }).from(transactions).where(and(inArray(transactions.id, rows.map(row => row.id)), visibleTo(ctx.actor,includeDeleted), transactionActorGuard(ctx.actor)));
+  const revisions = new Map(rows.map(row => [row.id, row.updatedAt.getTime()]));
+  return new Set(current.filter(row => revisions.get(row.id) === row.updatedAt.getTime()).map(row => row.id));
 }
 
 async function bundle(db: Db, rows: TransactionRow[], now: Date): Promise<Transaction[]> {
@@ -101,7 +129,7 @@ async function bundle(db: Db, rows: TransactionRow[], now: Date): Promise<Transa
   const agentIds = Array.from(new Set(rows.map((r) => r.agentUserId)));
   const [parties, deadlines, agents] = await Promise.all([
     db.select().from(transactionParties).where(inArray(transactionParties.transactionId, ids)),
-    db.select().from(transactionDeadlines).where(inArray(transactionDeadlines.transactionId, ids)),
+    db.select().from(transactionDeadlines).where(and(inArray(transactionDeadlines.transactionId, ids), isNull(transactionDeadlines.removedAt))),
     db
       .select({
         userId: professionalProfiles.userId,
@@ -143,7 +171,8 @@ export async function listTransactions(
   range?: DateRange,
   now: Date = new Date()
 ): Promise<Transaction[]> {
-  const clauses = [visibleTo(ctx.actor)];
+  const clauses = [visibleTo(ctx.actor, Boolean(filters.deleted)), transactionActorGuard(ctx.actor)];
+  if (filters.deleted) clauses.push(sql`${transactions.deletedAt} is not null`);
   if (filters.stage?.length) clauses.push(inArray(transactions.stage, filters.stage));
   if (filters.side?.length) clauses.push(inArray(transactions.side, filters.side));
   if (filters.agentId && isPrivileged(ctx.actor)) clauses.push(eq(transactions.agentUserId, filters.agentId));
@@ -164,6 +193,7 @@ export async function listTransactions(
       or(
         sql`lower(${transactions.addressLine1}) like ${q}`,
         sql`lower(${transactions.city}) like ${q}`,
+        sql`lower(${transactions.mlsNumber}) like ${q}`,
         sql`exists (select 1 from ${transactionParties} p where p.transaction_id = ${transactions.id} and lower(p.display_name) like ${q})`
       )!
     );
@@ -174,179 +204,119 @@ export async function listTransactions(
     .where(and(...clauses))
     .orderBy(sql`${transactions.closingDate} asc nulls last`, desc(transactions.createdAt))
     .limit(MAX_LIST_ROWS);
-  return bundle(ctx.db, rows, now);
+  const values = await bundle(ctx.db, rows, now), readable = await stillReadable(ctx, rows, Boolean(filters.deleted));
+  return values.filter(value => readable.has(value.id));
 }
 
 export async function getTransaction(
   ctx: { actor: Actor; db: Db },
   id: string,
   now: Date = new Date()
+  , options: { includeDeleted?: boolean } = {}
 ): Promise<Transaction | null> {
   if (!isRecordId(id)) return null;
   const rows = await ctx.db
     .select()
     .from(transactions)
-    .where(and(eq(transactions.id, id), visibleTo(ctx.actor)))
+    .where(and(eq(transactions.id, id), visibleTo(ctx.actor, options.includeDeleted), transactionActorGuard(ctx.actor)))
     .limit(1);
   const row = rows[0];
   if (!row || !canSee(ctx.actor, row)) return null;
-  return (await bundle(ctx.db, [row], now))[0] ?? null;
+  const values = await bundle(ctx.db, [row], now);
+  if (options.includeDeleted) { const [current] = await ctx.db.select({ updatedAt: transactions.updatedAt }).from(transactions).where(and(eq(transactions.id,id),visibleTo(ctx.actor,true),transactionActorGuard(ctx.actor))).limit(1);return current?.updatedAt.getTime()===row.updatedAt.getTime()?values[0]??null:null; }
+  return (await stillReadable(ctx, [row])).has(id) ? values[0] ?? null : null;
 }
 
-async function recordEvent(
-  db: Db,
-  transactionId: string,
-  actorUserId: string,
-  eventType: "transaction_created" | "transaction_updated" | "transaction_stage_changed",
-  metadata?: Record<string, unknown>
-): Promise<void> {
-  const safe = scrub(metadata);
-  try {
-    await db.insert(transactionEvents).values({ transactionId, actorUserId, eventType, safeMetadata: safe });
-    await db.insert(auditEvents).values({
-      eventType,
-      actorUserId,
-      targetUserId: null,
-      safeMetadata: safe ? { transactionId, ...safe } : { transactionId },
-    });
-  } catch {
-    // History must never break the write it describes.
-  }
+export type TransactionContext = { actor: Actor; db: Db };
+type TransactionWrite = Parameters<Db["batch"]>[0][number];
+export function transactionRevisionGuard(ctx: TransactionContext, row: TransactionRow, expected: string) {
+  return and(eq(transactions.id, row.id), sql`${transactions.side}<>'gc'`, sql`exists(select 1 from ${dashboardUsers} where ${dashboardUsers.id}=${ctx.actor.userId}::uuid and ${dashboardUsers.role}=${ctx.actor.role} and ${dashboardUsers.status}='active')`, visibleTo(ctx.actor), eq(transactions.agentUserId, row.agentUserId), eq(transactions.brokerageKey, row.brokerageKey), eq(transactions.stage, row.stage), sql`date_trunc('milliseconds',${transactions.updatedAt})=${expected}::timestamptz`);
+}
+export function transactionWriteLocks(ctx: TransactionContext, id?: string, includeDeleted = false): TransactionWrite[] {
+  const locks: TransactionWrite[] = [ctx.db.select({ id: dashboardUsers.id }).from(dashboardUsers).where(eq(dashboardUsers.id, ctx.actor.userId)).for("no key update")];
+  if (id) locks.push(ctx.db.select({ id: transactions.id }).from(transactions).where(and(eq(transactions.id, id), visibleTo(ctx.actor, includeDeleted))).for("update"));
+  return locks;
+}
+export function nextTransactionRevision(row: TransactionRow, now: Date) { return new Date(Math.max(row.updatedAt.getTime() + 1, now.getTime())); }
+export async function transactionWriteReplay(ctx: TransactionContext, requestId: string, hash: string, action: string, now = new Date()): Promise<ServiceResult<Transaction> | null> {
+  const [receipt] = await ctx.db.select().from(transactionWriteRequests).where(and(eq(transactionWriteRequests.actorUserId, ctx.actor.userId), eq(transactionWriteRequests.requestId, requestId))).limit(1);
+  if (!receipt) return null;
+  const transaction = await getTransaction(ctx, receipt.transactionId, now); if (!transaction) return { ok: false, reason: "not_found" };
+  if (!canWrite(ctx.actor, { brokerageKey: ctx.actor.brokerageKey, agentUserId: transaction.agentId })) return { ok: false, reason: "forbidden" };
+  return receipt.payloadHash === hash && receipt.action === action ? { ok: true, value: transaction } : { ok: false, reason: "request_conflict" };
+}
+export function isTransactionGuardConflict(error: unknown): boolean {
+  let cause = error;
+  for (let i = 0; cause && typeof cause === "object" && i < 8; i++) { const value = cause as { code?: string; table?: string; column?: string; cause?: unknown }; if (value.code === "40P01" || value.code === "23502" && value.table === "transaction_write_requests" && value.column === "payload_hash") return true; cause = value.cause; }
+  return false;
 }
 
-export async function createTransaction(
-  ctx: { actor: Actor; db: Db },
-  input: CreateTransactionInput,
-  now: Date = new Date()
-): Promise<ServiceResult<Transaction>> {
-  // A contact named in the request is revalidated here, from the database, under
-  // the caller's own Contacts scope. Not visible, not at Representation, or not
-  // there at all are the same answer, so the id reveals nothing about a colleague's book.
-  let contact: Awaited<ReturnType<typeof loadContact>> & { ok: true } | undefined;
-  if (input.contactId) {
-    const access = await loadContact(ctx, input.contactId);
-    if (!access.ok || access.row.stage !== ELIGIBLE_STAGE) return { ok: false, reason: "invalid_contact" };
-    contact = access;
-  }
+/** A snapshot must exist for each crossed stage; absence is never permission to advance. */
+export async function transactionChecklistGate(ctx: TransactionContext, id: string, from: TransactionStage, to: TransactionStage): Promise<ServiceResult<true>> {
+  const stages = checklistRequiredStages(from, to); if (!stages.length) return { ok: true, value: true };
+  // Keep the correlated outer identifiers qualified: select-field rendering otherwise strips them.
+  const items = await ctx.db.select({ stage: transactionChecklistItems.stage, required: transactionChecklistItems.required, completedAt: transactionChecklistItems.completedAt, attachmentRequired: transactionChecklistItems.attachmentRequired,
+    attachmentCount: sql<number>`(select count(*)::int from ${transactionChecklistAttachments} a where a.transaction_id=transaction_checklist_items.transaction_id and a.checklist_item_id=transaction_checklist_items.id and a.removed_at is null)`,
+  }).from(transactionChecklistItems).where(eq(transactionChecklistItems.transactionId, id));
+  const checked = items.map(item => ({ ...item, stage: item.stage as (typeof stages)[number] }));
+  if (checklistMissingStages(checked, from, to).length) return { ok: false, reason: "checklist_not_ready" };
+  return checklistBlockers(checked, from, to).length ? { ok: false, reason: "checklist_incomplete" } : { ok: true, value: true };
+}
+export function unsatisfiedChecklistItemSql() {
+  return sql`${transactionChecklistItems.required}=true and (${transactionChecklistItems.completedAt} is null or (${transactionChecklistItems.attachmentRequired}=true and not exists(select 1 from ${transactionChecklistAttachments} a where a.transaction_id=transaction_checklist_items.transaction_id and a.checklist_item_id=transaction_checklist_items.id and a.removed_at is null)))`;
+}
 
-  // Ownership: the actor, unless a privileged actor names someone else. A deal
-  // opened for a contact is the contact owner's deal, unless the admin says otherwise.
-  const agentUserId =
-    input.agentUserId && isPrivileged(ctx.actor)
-      ? input.agentUserId
-      : contact && isBrokerageAdmin(ctx.actor)
-        ? contact.row.assignedAgentUserId
-        : ctx.actor.userId;
-  if (!canCreateFor(ctx.actor, agentUserId)) return { ok: false, reason: "forbidden" };
-  // Only an admin may open a deal for a contact whose owner is someone else's deal-agent.
-  if (contact && agentUserId !== contact.row.assignedAgentUserId && !isBrokerageAdmin(ctx.actor)) {
-    return { ok: false, reason: "invalid_contact" };
-  }
-  // A named owner is a request-supplied id: it must be someone who can own work.
-  if (agentUserId !== ctx.actor.userId && !(await canOwnRecords(ctx.db, agentUserId))) {
-    return { ok: false, reason: "invalid_assignee" };
-  }
+export function checklistGateSql(id: string, from: TransactionStage, to: TransactionStage) {
+  const stages = checklistRequiredStages(from, to); if (!stages.length) return sql`true`;
+  return sql`not exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${inArray(transactionChecklistItems.stage, [...stages])} and ${unsatisfiedChecklistItemSql()})
+    and ${sql.join(stages.map(stage => sql`exists(select 1 from ${transactionChecklistItems} where ${transactionChecklistItems.transactionId}=${id}::uuid and ${transactionChecklistItems.stage}=${stage})`), sql` and `)}`;
+}
 
-  const inserted = await ctx.db
-    .insert(transactions)
-    .values({
-      brokerageKey: ctx.actor.brokerageKey,
-      agentUserId,
-      createdByUserId: ctx.actor.userId,
-      updatedByUserId: ctx.actor.userId,
-      transactionType: input.transactionType,
-      side: input.side,
-      stage: input.contractExecutionDate ? "under_contract" : "opportunity",
-      addressLine1: input.addressLine1,
-      addressLine2: input.addressLine2 ?? null,
-      city: input.city,
-      state: input.state?.toUpperCase() ?? "FL",
-      postalCode: input.postalCode ?? null,
-      listingKey: input.listingKey ?? null,
-      mlsNumber: input.mlsNumber ?? null,
-      contractPriceCents: input.contractPriceCents ?? null,
-      listPriceCents: input.listPriceCents ?? null,
-      commissionRateBps: input.commissionRateBps ?? null,
-      commissionFlatCents: input.commissionFlatCents ?? null,
-      agentSplitBps: input.agentSplitBps ?? null,
-      contractExecutionDate: input.contractExecutionDate ?? null,
-      closingDate: input.closingDate ?? null,
-      notes: input.notes ?? null,
-    })
-    .returning();
-  const row = inserted[0];
-  if (!row) return { ok: false, reason: "unavailable" };
-
-  // The client party of a deal opened for a contact is built from the stored
-  // contact — its name, its email, its phone — and carries `contact_id`, the
-  // one existing link between a person and a deal. Any client-role party the
-  // request also sent is dropped rather than duplicated.
-  const clientRole = CLIENT_PARTY_ROLE[input.side];
-  const parties = [
-    ...(contact
-      ? [
-          {
-            role: clientRole,
-            displayName: contactDisplayName(contact.row),
-            company: null as string | null,
-            email: contact.row.email,
-            phone: contact.row.phoneE164,
-            isPrimary: true,
-            contactId: contact.row.id as string | null,
-          },
-        ]
-      : []),
-    ...(input.parties ?? [])
-      .filter((p) => !contact || p.role !== clientRole)
-      .map((p) => ({ ...p, company: p.company ?? null, email: p.email ?? null, phone: p.phone ?? null, isPrimary: p.isPrimary ?? false, contactId: null as string | null })),
+export function transactionChecklistLocks(ctx: TransactionContext, id: string): TransactionWrite[] {
+  return [
+    ctx.db.select({ id: transactionChecklistItems.id }).from(transactionChecklistItems).where(eq(transactionChecklistItems.transactionId, id)).orderBy(transactionChecklistItems.id).for("update"),
+    ctx.db.select({ id: transactionChecklistAttachments.id }).from(transactionChecklistAttachments).where(eq(transactionChecklistAttachments.transactionId, id)).orderBy(transactionChecklistAttachments.id).for("update"),
   ];
-  if (parties.length) {
-    await ctx.db.insert(transactionParties).values(
-      parties.map((p) => ({
-        transactionId: row.id,
-        role: p.role,
-        displayName: p.displayName,
-        company: p.company,
-        email: p.email,
-        phoneE164: p.phone,
-        isPrimary: p.isPrimary,
-        contactId: p.contactId,
-      }))
-    );
-  }
-  const deadlines = initialDeadlines(input);
-  if (deadlines.length) {
-    await ctx.db.insert(transactionDeadlines).values(
-      deadlines.map((d, i) => ({
-        transactionId: row.id,
-        kind: d.kind,
-        label: d.label,
-        dueDate: d.dueDate,
-        note: d.note ?? null,
-        sortOrder: i,
-      }))
-    );
-  }
-  await recordEvent(ctx.db, row.id, ctx.actor.userId, "transaction_created", {
-    stage: row.stage,
-    side: row.side,
-    transactionType: row.transactionType,
-  });
-  if (contact) {
-    // Ids only. The link is history for the contact and for the deal.
-    try {
-      await ctx.db.insert(auditEvents).values({
-        eventType: "contact_transaction_linked",
-        actorUserId: ctx.actor.userId,
-        targetUserId: null,
-        safeMetadata: { contactId: contact.row.id, transactionId: row.id, mechanism: "create" },
-      });
-    } catch {
-      // History must never break the write it describes.
-    }
-  }
-  const created = await getTransaction(ctx, row.id, now);
-  return created ? { ok: true, value: created } : { ok: false, reason: "unavailable" };
+}
+
+/** The parent, client link, deadlines, receipt and required history share one commit. */
+export async function createTransaction(ctx: TransactionContext, input: CreateTransactionInput, now = new Date()): Promise<ServiceResult<Transaction>> {
+  const parsed = createTransactionSchema.safeParse(input); if (!parsed.success) return { ok: false, reason: "invalid_transaction" };
+  input = parsed.data;
+  if (input.side === "gc") return createGeneralContractorTransaction(ctx, input, now);
+  if((input.listingGoLiveDate||input.listingExpirationDate)&&!isListingSide(input.side)||input.listingGoLiveDate&&input.listingExpirationDate&&input.listingExpirationDate<input.listingGoLiveDate)return {ok:false,reason:"invalid_transaction"};
+  const requestId = input.requestId ?? randomUUID(), hash = createPayloadHash({ ...input }), replay = () => transactionWriteReplay(ctx, requestId, hash, "create", now);
+  const previous = await replay(); if (previous) return previous;
+  let contact: Awaited<ReturnType<typeof loadContact>> & { ok: true } | undefined;
+  if (input.contactId) { const access = await loadContact(ctx, input.contactId); if (!access.ok || !ELIGIBLE_STAGES.includes(access.row.stage as never)) return await replay() ?? { ok: false, reason: "invalid_contact" }; const [eligible] = await ctx.db.select({id:contacts.id}).from(contacts).where(and(eq(contacts.id,input.contactId),visibleContacts(ctx.actor),activeEngagementGuard(input.contactId))).limit(1);if(!eligible)return {ok:false,reason:"invalid_contact"};contact = access; }
+  const agentUserId = input.agentUserId && isPrivileged(ctx.actor) ? input.agentUserId : contact && isBrokerageAdmin(ctx.actor) ? contact.row.assignedAgentUserId : ctx.actor.userId;
+  if (!canCreateFor(ctx.actor, agentUserId)) return { ok: false, reason: "forbidden" };
+  if (contact && agentUserId !== contact.row.assignedAgentUserId && !isBrokerageAdmin(ctx.actor)) return { ok: false, reason: "invalid_contact" };
+  if (agentUserId !== ctx.actor.userId && !(await canOwnRecords(ctx.db, agentUserId))) return { ok: false, reason: "invalid_assignee" };
+  const id = randomUUID(), stage = input.contractExecutionDate ? "under_contract" : "opportunity", deadlines = initialDeadlines(input);
+  // A closing date and its entered Closing milestone cannot disagree from the first save.
+  if (deadlines.filter(d => d.kind === "closing").length > 1 || input.closingDate && deadlines.some(d => d.kind === "closing" && d.dueDate !== input.closingDate)) return { ok: false, reason: "closing_deadline_conflict" };
+  const selectedClosing = input.closingDate ?? deadlines.find(d => d.kind === "closing")?.dueDate ?? null;
+  const guard = sql`${transactionActorGuard(ctx.actor)} and exists(select 1 from ${dashboardUsers} where ${dashboardUsers.id}=${agentUserId}::uuid and ${dashboardUsers.status}='active' and ${dashboardUsers.role}<>'member') ${contact ? sql`and exists(select 1 from ${contacts} where ${contacts.id}=${contact.row.id}::uuid and ${visibleContacts(ctx.actor)} and ${inArray(contacts.stage,[...ELIGIBLE_STAGES])} and ${activeEngagementGuard(contact.row.id)} and ${contacts.assignedAgentUserId}=${contact.row.assignedAgentUserId}::uuid and date_trunc('milliseconds',${contacts.updatedAt})=${contact.row.updatedAt.toISOString()}::timestamptz)` : sql``}`;
+  const clientRole = CLIENT_PARTY_ROLE[input.side], parties = [
+    ...(contact ? [{ role: clientRole, displayName: contactDisplayName(contact.row), company: null, email: contact.row.email, phone: contact.row.phoneE164, isPrimary: true, contactId: contact.row.id }] : []),
+    ...(input.parties ?? []).filter(p => !contact || p.role !== clientRole).map(p => ({ ...p, company: p.company ?? null, email: p.email ?? null, phone: p.phone ?? null, isPrimary: p.isPrimary ?? false, contactId: null })),
+  ];
+  const writes: TransactionWrite[] = transactionWriteLocks(ctx);
+  if (contact) writes.push(ctx.db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, contact.row.id), visibleContacts(ctx.actor))).orderBy(contacts.id).for("update"));
+  writes.push(ctx.db.insert(transactions).values({ id, brokerageKey: ctx.actor.brokerageKey, agentUserId: sql`case when ${guard} then ${agentUserId}::uuid else null end`, createdByUserId: ctx.actor.userId, updatedByUserId: ctx.actor.userId,
+    transactionType: input.transactionType, side: input.side, stage, addressLine1: input.addressLine1, addressLine2: input.addressLine2 ?? null, city: input.city, state: input.state?.toUpperCase() ?? "FL", postalCode: input.postalCode ?? null,
+    listingKey: input.listingKey ?? null, mlsNumber: input.mlsNumber ?? null, contractPriceCents: input.contractPriceCents ?? null, listPriceCents: input.listPriceCents ?? null, commissionRateBps: input.commissionRateBps ?? null, commissionFlatCents: input.commissionFlatCents ?? null, agentSplitBps: input.agentSplitBps ?? null,
+    contractExecutionDate: input.contractExecutionDate ?? null, closingDate: selectedClosing, notes: input.notes ?? null,listingPlan:{goLiveDate:input.listingGoLiveDate??null,expirationDate:input.listingExpirationDate??null,status:input.listingGoLiveDate?"active":"draft",reason:null}, createdAt: now, updatedAt: now }));
+  writes.push(ctx.db.insert(transactionWriteRequests).values({ actorUserId: ctx.actor.userId, requestId, transactionId: id, action: "create", payloadHash: hash, result: { transactionId: id, updatedAt: now.toISOString() }, createdAt: now }));
+  if (parties.length) writes.push(ctx.db.insert(transactionParties).values(parties.map(p => ({ transactionId: id, role: p.role, displayName: p.displayName, company: p.company, email: p.email, phoneE164: p.phone, isPrimary: p.isPrimary, contactId: p.contactId, createdAt: now }))));
+  if (deadlines.length) writes.push(ctx.db.insert(transactionDeadlines).values(deadlines.map((d, sortOrder) => ({ transactionId: id, kind: d.kind, label: d.label, dueDate: d.dueDate, note: d.note ?? null, sortOrder, createdAt: now, updatedAt: now }))));
+  const safe = { stage, side: input.side, transactionType: input.transactionType };
+  writes.push(ctx.db.insert(transactionEvents).values({ transactionId: id, actorUserId: ctx.actor.userId, eventType: "transaction_created", safeMetadata: safe, createdAt: now }), ctx.db.insert(auditEvents).values({ eventType: "transaction_created", actorUserId: ctx.actor.userId, safeMetadata: { transactionId: id, ...safe }, createdAt: now }));
+  if (contact) writes.push(ctx.db.insert(auditEvents).values({ eventType: "contact_transaction_linked", actorUserId: ctx.actor.userId, safeMetadata: { contactId: contact.row.id, transactionId: id, mechanism: "create" }, createdAt: now }));
+  try { await ctx.db.batch(writes as unknown as Parameters<Db["batch"]>[0]); }
+  catch { const recovered = await replay(); if (recovered) return recovered; if (contact) { const latest = await loadContact(ctx, contact.row.id); if (!latest.ok || !ELIGIBLE_STAGES.includes(latest.row.stage as never) || !revisionMatches(latest.row.updatedAt, contact.row.updatedAt.toISOString())) return { ok: false, reason: "invalid_contact" }; } return { ok: false, reason: "unavailable" }; }
+  return await replay() ?? { ok: false, reason: "unavailable" };
 }
 
 /**
@@ -378,6 +348,25 @@ export interface StageChangePlan {
   writes: BatchWrite[];
 }
 
+export function transactionStageValues(ctx: TransactionContext, row: TransactionRow, to: TransactionStage, revision: Date, now: Date) {
+  const today = calendarDayKey(now);
+  return {
+    stage: to,
+    updatedByUserId: ctx.actor.userId,
+    updatedAt: revision,
+    closedDate: to === "closed" ? today : row.closedDate,
+    cancelledDate: isTerminalStage(to) && to !== "closed" ? today : row.cancelledDate,
+  };
+}
+
+export function transactionStageHistoryWrites(ctx: TransactionContext, id: string, metadata: Record<string, unknown>, now?: Date): BatchWrite[] {
+  const fields = { eventType: "transaction_stage_changed", actorUserId: ctx.actor.userId, ...(now ? { createdAt: now } : {}) };
+  return [
+    ctx.db.insert(transactionEvents).values({ ...fields, transactionId: id, safeMetadata: metadata }),
+    ctx.db.insert(auditEvents).values({ ...fields, targetUserId: null, safeMetadata: { transactionId: id, ...metadata } }),
+  ];
+}
+
 /**
  * Authorize and validate a transaction stage change, and build its writes.
  *
@@ -394,7 +383,7 @@ export async function planStageChange(
   ctx: { actor: Actor; db: Db },
   id: string,
   to: TransactionStage,
-  options: { mechanism?: StageChangeMechanism; metadata?: Record<string, unknown>; now?: Date } = {}
+  options: { mechanism?: StageChangeMechanism; metadata?: Record<string, unknown>; now?: Date; requestId?: string; expectedUpdatedAt?: string; closeAcknowledgement?:CloseAcknowledgement; reason?:string } = {}
 ): Promise<ServiceResult<StageChangePlan>> {
   if (!isRecordId(id)) return { ok: false, reason: "not_found" };
   const now = options.now ?? new Date();
@@ -408,14 +397,24 @@ export async function planStageChange(
   const row = rows[0];
   if (!row || !canSee(ctx.actor, row)) return { ok: false, reason: "not_found" };
   if (!canWrite(ctx.actor, row)) return { ok: false, reason: "forbidden" };
+  if (row.side === "gc") return { ok: false, reason: "gc_not_configured" };
   const from = row.stage as TransactionStage;
+  if (!isStage(to)) return { ok: false, reason: "invalid_transition" };
   if (!canTransition(from, to)) return { ok: false, reason: "invalid_transition" };
+  if (to === "closed" && row.closingReviewRequired) return { ok: false, reason: "closing_review_required" };
+  if(to==="closed"&&!closeAcknowledgementSchema.safeParse(options.closeAcknowledgement).success)return {ok:false,reason:"close_ack_required"};
+  if(["cancelled","fell_through","withdrawn"].includes(to)&&!options.reason?.trim())return {ok:false,reason:"terminal_reason_required"};
 
-  const today = toDateOnly(now);
+  const expected = options.expectedUpdatedAt ?? row.updatedAt.toISOString();
+  if (!revisionMatches(row.updatedAt, expected)) return { ok: false, reason: "conflict" };
+  const checklist = await transactionChecklistGate(ctx, id, from, to); if (!checklist.ok) return checklist;
+  const requestId = options.requestId ?? randomUUID(), next = nextTransactionRevision(row, now);
+  const hash = createPayloadHash({ id, stage: to, expectedUpdatedAt: options.expectedUpdatedAt,...options.closeAcknowledgement?{closeAcknowledgement:options.closeAcknowledgement}:{},...options.reason?{reason:options.reason}:{}});
+  const guard = and(transactionRevisionGuard(ctx, row, expected), to === "closed" ? eq(transactions.closingReviewRequired, false) : undefined);
   // A manual change records exactly what it always recorded, so existing
   // history stays comparable.
   const extra = mechanism === "manual" ? {} : { mechanism, ...(options.metadata ?? {}) };
-  const safe = scrub({ from, to, ...extra });
+  const safe = {...scrub({ from, to, ...extra }),...(to==="closed"?{mockAcknowledgementVersion:CLOSE_ACKNOWLEDGEMENT_VERSION,acknowledgedAt:now.toISOString()}:{}),...(options.reason?{fields:["terminalReason"]}:{})};
 
   return {
     ok: true,
@@ -424,28 +423,12 @@ export async function planStageChange(
       from,
       to,
       writes: [
-        ctx.db
-          .update(transactions)
-          .set({
-            stage: to,
-            updatedByUserId: ctx.actor.userId,
-            updatedAt: now,
-            closedDate: to === "closed" ? today : row.closedDate,
-            cancelledDate: isTerminalStage(to) && to !== "closed" ? today : row.cancelledDate,
-          })
-          .where(eq(transactions.id, row.id)),
-        ctx.db.insert(transactionEvents).values({
-          transactionId: row.id,
-          actorUserId: ctx.actor.userId,
-          eventType: "transaction_stage_changed",
-          safeMetadata: safe,
-        }),
-        ctx.db.insert(auditEvents).values({
-          eventType: "transaction_stage_changed",
-          actorUserId: ctx.actor.userId,
-          targetUserId: null,
-          safeMetadata: safe ? { transactionId: row.id, ...safe } : { transactionId: row.id },
-        }),
+        ...transactionWriteLocks(ctx, id),
+        ...transactionChecklistLocks(ctx, id),
+        ctx.db.insert(transactionWriteRequests).values({ actorUserId: ctx.actor.userId, requestId, transactionId: id, action: "stage", payloadHash: sql`case when exists(select 1 from ${transactions} where ${guard}) and ${checklistGateSql(id, from, to)} then ${hash}::text else null end`, result: { transactionId: id, updatedAt: next.toISOString() }, createdAt: now }),
+        ctx.db.update(transactions).set(transactionStageValues(ctx, row, to, next, now)).where(guard),
+        ...transactionStageHistoryWrites(ctx, row.id, safe),
+        ...(options.reason?[ctx.db.insert(transactionPrivateNotes).values({transactionId:id,authorUserId:ctx.actor.userId,body:`${to}: ${options.reason.trim()}`,createdAt:now,updatedAt:next})]:[]),
       ],
     },
   };
@@ -477,15 +460,22 @@ export async function changeStage(
   ctx: { actor: Actor; db: Db },
   id: string,
   to: TransactionStage,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: { requestId?: string; expectedUpdatedAt?: string; closeAcknowledgement?:CloseAcknowledgement; reason?:string } = {}
 ): Promise<ServiceResult<Transaction>> {
-  const planned = await planStageChange(ctx, id, to, { mechanism: "manual", now });
+  const hash = createPayloadHash({ id, stage: to, expectedUpdatedAt: options.expectedUpdatedAt,...options.closeAcknowledgement?{closeAcknowledgement:options.closeAcknowledgement}:{},...options.reason?{reason:options.reason}:{}});
+  const replay = () => options.requestId ? transactionWriteReplay(ctx, options.requestId, hash, "stage", now) : Promise.resolve(null);
+  const previous = await replay(); if (previous) return previous;
+  const planned = await planStageChange(ctx, id, to, { mechanism: "manual", now, ...options });
   if (!planned.ok) return planned;
 
   try {
     await commitStageChange(ctx.db, planned.value.writes);
-  } catch {
-    return { ok: false, reason: "unavailable" };
+  } catch (error) {
+    const recovered = await replay(); if (recovered) return recovered;
+    const current = await getTransaction(ctx, id, now); if (!current) return { ok: false, reason: "not_found" };
+    if (isTransactionGuardConflict(error) && current.stage === planned.value.from) { const gate = await transactionChecklistGate(ctx, id, current.stage, to); if (!gate.ok) return gate; }
+    return { ok: false, reason: isTransactionGuardConflict(error) ? "conflict" : "unavailable" };
   }
 
   const updated = await getTransaction(ctx, planned.value.row.id, now);

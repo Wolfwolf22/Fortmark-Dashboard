@@ -3,9 +3,9 @@
  *
  * The structural suites read the source and check that a stage change goes
  * through `db.batch`. That proves the intent, not the outcome. This runs the
- * real `changeStage` for transactions and for contacts against an in-memory
- * database that models a transaction — statements handed to `batch` apply
- * together or not at all — and forces each required write to fail in turn.
+ * real `changeStage` for transactions against a transaction model, and for
+ * contacts against embedded PostgreSQL with actual transactions. Each required
+ * write is forced to fail in turn.
  *
  * Every refusal is paired with the same request succeeding for an authorized
  * caller, and every "nothing changed" with a run where the same field changes.
@@ -13,16 +13,19 @@
  * Pinned as CURRENT behaviour, not endorsed: a transaction can be closed
  * without a contract price (known debt, recorded in the master checklist).
  *
- * No database is contacted.
+ * No external database is contacted.
  *
  * Run: npm run test:atomicity
  */
 import type { Actor } from "../lib/auth/actor.ts";
+import { createContactScenarios } from "./helpers/contact-scenario.ts";
 import { changeStage as changeContactStage } from "../lib/contacts/service.ts";
 import { ALL_CONTACT_STAGES, canTransition as canContactTransition } from "../lib/contacts/stages.ts";
-import { auditEvents, contactActivities, contacts, transactionEvents, transactions } from "../lib/db/schema.ts";
+import { auditEvents, contactActivities, contacts, transactionEvents, transactions, transactionChecklistItems } from "../lib/db/schema.ts";
+import { DEFAULT_TRANSACTION_CHECKLIST } from "../lib/transactions/checklist-domain.ts";
 import { changeStage as changeTransactionStage, planStageChange } from "../lib/transactions/service.ts";
 import { ALL_STAGES, canTransition, isTerminalStage } from "../lib/transactions/stages.ts";
+import { CLOSE_ACKNOWLEDGEMENT_VERSION } from "../lib/transactions/close-acknowledgement.ts";
 import type { TransactionStage } from "../lib/data/types.ts";
 
 let passed = 0;
@@ -44,6 +47,8 @@ const ADMIN: Actor = { userId: "55555555-5555-4555-8555-555555555555", role: "ad
 const COORDINATOR: Actor = { userId: "66666666-6666-4666-8666-666666666666", role: "transaction_coordinator", brokerageKey: "fortmark" };
 const OUTSIDER: Actor = { userId: "44444444-4444-4444-8444-444444444444", role: "admin", brokerageKey: "elsewhere" };
 const ID = "5b8f6a1e-3c2d-4e5f-8a9b-0c1d2e3f4a5b";
+const reviewedClose={version:CLOSE_ACKNOWLEDGEMENT_VERSION,reviewedToEnd:true,acknowledged:true} as const;
+const stageReview=(to:string)=>({...to==="closed"?{closeAcknowledgement:reviewedClose}:{},...(["cancelled","fell_through","withdrawn"].includes(to)?{reason:"Synthetic explicit terminal reason"}:{})});
 
 // --- An in-memory database that models transactions ----------------------------------
 type Applied = { table: unknown; kind: "insert" | "update"; values: Record<string, unknown> };
@@ -55,8 +60,10 @@ function memoryDb(tableRow: { table: unknown; row: Record<string, unknown> }, fa
   const select = () => {
     let rows: unknown[] = [];
     const b = {
-      from(t: unknown) { rows = t === tableRow.table ? [{ ...tableRow.row }] : []; return b; },
-      where() { return b; }, limit() { return b; }, orderBy() { return b; },
+      // Lifecycle/rollback controls use reviewed files. Checklist gating itself
+      // is exercised against real isolated PostgreSQL in test_transaction_checklists.
+      from(t: unknown) { rows = t === tableRow.table ? [{ ...tableRow.row }] : t === transactionChecklistItems && tableRow.table === transactions ? DEFAULT_TRANSACTION_CHECKLIST.map(item => ({ ...item, completedAt: NOW })) : []; return b; },
+      where() { return b; }, limit() { return b; }, orderBy() { return b; }, for() { return b; }, run() {},
       then(ok: (v: unknown[]) => unknown, fail?: (e: unknown) => unknown) { return Promise.resolve(rows).then(ok, fail); },
     };
     return b;
@@ -106,7 +113,7 @@ function txnRow(stage: string, over: Record<string, unknown> = {}) {
 }
 const txn = (actor: Actor, from: string, to: string, opts: { failOn?: unknown; row?: Record<string, unknown> } = {}) => {
   const m = memoryDb({ table: transactions, row: txnRow(from, opts.row) }, opts.failOn);
-  return changeTransactionStage({ actor, db: m.db as never }, ID, to as TransactionStage, NOW).then((result) => ({ m, result }));
+  return changeTransactionStage({ actor, db: m.db as never }, ID, to as TransactionStage, NOW,stageReview(to)).then((result) => ({ m, result }));
 };
 
 {
@@ -116,7 +123,7 @@ const txn = (actor: Actor, from: string, to: string, opts: { failOn?: unknown; r
   check("txn: exactly one event and one audit are written", count(ok.m, transactionEvents) === 1 && count(ok.m, auditEvents) === 1 && count(ok.m, transactions) === 1);
   check("txn: all three commit in one batch", ok.m.batchCount() === 1);
   check("txn: the actor is the caller", ok.m.applied.find((w) => w.table === transactionEvents)?.values.actorUserId === AGENT.userId);
-  check("txn: audit metadata is ids and stages only", Object.keys(ok.m.applied.find((w) => w.table === auditEvents)?.values.safeMetadata as object).sort().join(",") === "from,to,transactionId");
+  check("txn: close audit records ids/stages and controlled acknowledgement version/time only", Object.keys(ok.m.applied.find((w) => w.table === auditEvents)?.values.safeMetadata as object).sort().join(",") === "acknowledgedAt,from,mockAcknowledgementVersion,to,transactionId");
 
   for (const [label, table] of [["the event", transactionEvents], ["the audit", auditEvents], ["the stage update", transactions]] as const) {
     const bad = await txn(AGENT, "closing_prep", "closed", { failOn: table });
@@ -153,7 +160,7 @@ const txn = (actor: Actor, from: string, to: string, opts: { failOn?: unknown; r
   for (const from of ALL_STAGES) {
     for (const to of ALL_STAGES) {
       const m = memoryDb({ table: transactions, row: txnRow(from) });
-      const plan = await planStageChange({ actor: BROKER, db: m.db as never }, ID, to as TransactionStage, { now: NOW });
+      const plan = await planStageChange({ actor: BROKER, db: m.db as never }, ID, to as TransactionStage, { now: NOW,...stageReview(to) });
       if (plan.ok !== canTransition(from as TransactionStage, to as TransactionStage)) mismatches++;
       if (plan.ok) allowed++;
       if (!plan.ok && m.applied.length > 0) refusedWithWrites++;
@@ -185,9 +192,9 @@ function contactRow(stage: string, over: Record<string, unknown> = {}) {
     createdAt: new Date("2026-08-20T12:00:00Z"), updatedAt: new Date("2026-09-01T12:00:00Z"), ...over,
   };
 }
+const contactScenarios = await createContactScenarios([AGENT.userId, OTHER_AGENT.userId, BROKER.userId, ADMIN.userId, COORDINATOR.userId]);
 const contact = (actor: Actor, from: string, to: string, opts: { failOn?: unknown; row?: Record<string, unknown> } = {}) => {
-  const m = memoryDb({ table: contacts, row: contactRow(from, opts.row) }, opts.failOn);
-  return changeContactStage({ actor, db: m.db as never }, ID, to as never, NOW).then((result) => ({ m, result }));
+  return contactScenarios.run(contactRow(from, opts.row), () => changeContactStage({ actor, db: contactScenarios.db }, ID, to as never, NOW), opts.failOn);
 };
 
 {
@@ -234,6 +241,7 @@ const contact = (actor: Actor, from: string, to: string, opts: { failOn?: unknow
 
 const total = passed + failures.length;
 console.log(`\n${passed}/${total} atomicity checks passed`);
+await contactScenarios.pg.close();
 if (failures.length > 0) {
   console.log("Failures:");
   for (const f of failures) console.log(`  - ${f}`);

@@ -11,6 +11,7 @@
  * produces is stamped `source: "sample"`, which the Home screen renders as a
  * visible label rather than a silent footnote.
  */
+import { daysUntilTransactionDay, transactionDay } from "../transactions/calendar-days.ts";
 import { listSampleTransactions } from "./sample-transactions.ts";
 import { listSampleLeads } from "./sample-leads.ts";
 import { now as sampleNow } from "./mock/db.ts";
@@ -23,7 +24,9 @@ import {
 } from "../contacts/stages.ts";
 import { available, type BrokerageMetrics, type MonthPoint } from "../metrics/types.ts";
 import { dayKey, daysUntil, monthBucket, monthSeries, monthWindow } from "../metrics/window.ts";
-import { followUpStatus, isFollowUpDue } from "../contacts/follow-up.ts";
+import { effectiveFollowUpStatus, isFollowUpDue } from "../contacts/follow-up.ts";
+import { attentionIsOverdue, compareAttention, nextActionAttentionFields } from "../metrics/attention.ts";
+import type { AttentionItem } from "../metrics/types.ts";
 import type { LeadSource } from "./types.ts";
 
 const ACTIVE = ACTIVE_STAGES as readonly string[];
@@ -38,7 +41,7 @@ function cents(dollars: number): number {
 
 export function sampleBrokerageMetrics(at: Date = sampleNow()): BrokerageMetrics {
   const month = monthWindow(at);
-  const transactions = listSampleTransactions();
+  const transactions = listSampleTransactions().filter((t) => t.side !== "gc");
   const leads = listSampleLeads();
 
   const active = transactions.filter((t) => ACTIVE.includes(t.stage));
@@ -71,22 +74,22 @@ export function sampleBrokerageMetrics(at: Date = sampleNow()): BrokerageMetrics
 
   // The database path's classifier, not a second date comparison.
   const followUps = leads.filter(
-    (l) => OPEN_PIPELINE.includes(l.stage) && isFollowUpDue(followUpStatus(l.nextFollowUpDate, at))
+    (l) => OPEN_PIPELINE.includes(l.stage) && isFollowUpDue(effectiveFollowUpStatus(l, at))
   );
 
-  const attentionItems = [
+  const attentionItems: AttentionItem[] = [
     ...active.flatMap((t) =>
       t.milestones
         .filter((m) => m.state !== "done")
         .map((m) => ({
           id: `deadline:${t.id}:${m.key}`,
-          kind: (daysUntil(m.date.slice(0, 10), at) < 0 ? "deadline_overdue" : "deadline_soon") as
+          kind: (daysUntilTransactionDay(m.date, at)! < 0 ? "deadline_overdue" : "deadline_soon") as
             | "deadline_overdue"
             | "deadline_soon",
           label: m.label,
           subject: `${t.address}, ${t.city}`,
-          dueDate: m.date.slice(0, 10),
-          daysAway: daysUntil(m.date.slice(0, 10), at),
+          dueDate: transactionDay(m.date)!,
+          daysAway: daysUntilTransactionDay(m.date, at)!,
           href: `/transactions?open=${encodeURIComponent(t.id)}`,
         }))
         .filter((item) => item.daysAway <= 7)
@@ -96,11 +99,12 @@ export function sampleBrokerageMetrics(at: Date = sampleNow()): BrokerageMetrics
       kind: "follow_up_due" as const,
       label: "Follow up",
       subject: l.name,
-      dueDate: followUpStatus(l.nextFollowUpDate, at).day as string,
-      daysAway: followUpStatus(l.nextFollowUpDate, at).daysAway as number,
+      dueDate: effectiveFollowUpStatus(l, at).day as string,
+      daysAway: effectiveFollowUpStatus(l, at).daysAway as number,
       href: `/contacts?open=${encodeURIComponent(l.id)}`,
+      ...(l.nextAction ? nextActionAttentionFields(l.nextAction, at) : {}),
     })),
-  ].sort((a, b) => a.daysAway - b.daysAway || a.subject.localeCompare(b.subject));
+  ].sort(compareAttention);
 
   return {
     source: "sample",
@@ -136,8 +140,8 @@ export function sampleBrokerageMetrics(at: Date = sampleNow()): BrokerageMetrics
     listings: { availability: "not_configured" },
     attention: available({
       items: attentionItems,
-      overdueCount: attentionItems.filter((i) => i.daysAway < 0).length,
-      soonCount: attentionItems.filter((i) => i.daysAway >= 0).length,
+      overdueCount: attentionItems.filter(attentionIsOverdue).length,
+      soonCount: attentionItems.filter((i) => !attentionIsOverdue(i)).length,
     }),
     activity: available([]),
     leaderboard: { availability: "not_permitted" },

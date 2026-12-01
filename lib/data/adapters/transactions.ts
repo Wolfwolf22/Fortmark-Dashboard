@@ -13,7 +13,6 @@ import {
   createSampleTransaction,
   getSampleTransaction,
   listSampleTransactions,
-  updateSampleTransactionStage,
 } from "../sample-transactions";
 import { bumpDataVersion } from "../store";
 import type {
@@ -23,6 +22,7 @@ import type {
   TransactionStage,
 } from "../types";
 import { delay } from "./latency";
+import type { CloseAcknowledgement } from "../../transactions/close-acknowledgement";
 
 /** A failed call, carrying the server's coarse reason for the UI to name. */
 export class TransactionsError extends Error {
@@ -39,10 +39,12 @@ export class TransactionsError extends Error {
 type Source = "db" | "sample";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(apiPath(path), {
+  const send = () => fetch(apiPath(path), {
     ...init,
     headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}), ...init?.headers },
   });
+  let response: Response;
+  if (!init?.method || init.method === "GET") { let first: Response | null = null; try { first = await send(); } catch { /* One safe read retry. */ } response = !first || first.status === 502 || first.status === 504 ? await send() : first; } else response = await send();
   if (!response.ok) {
     let code = "unknown";
     try {
@@ -77,11 +79,13 @@ export async function getTransactions(
 ): Promise<Transaction[]> {
   if ((await getTransactionSource()) === "sample") {
     await delay();
+    if(filters?.deleted)return [];
     return listSampleTransactions(filters, range);
   }
   const fields: Record<string, string> = {};
   if (filters?.stage?.length) fields.stage = filters.stage.join(",");
   if (filters?.side?.length) fields.side = filters.side.join(",");
+  if(filters?.deleted)fields.deleted="1";
   if (filters?.query) fields.q = filters.query;
   if (range) {
     fields.from = range.from.toISOString();
@@ -125,54 +129,52 @@ export async function getTransaction(id: string): Promise<Transaction | undefine
  */
 export async function updateTransactionStage(
   id: string,
-  stage: TransactionStage
+  stage: TransactionStage,
+  options?: { requestId: string; expectedUpdatedAt: string; closeAcknowledgement?:CloseAcknowledgement; reason?:string }
 ): Promise<Transaction | undefined> {
   if ((await getTransactionSource()) === "sample") {
-    await delay(150);
-    return updateSampleTransactionStage(id, stage);
+    throw new TransactionsError("sample_read_only", 403);
   }
-  const { transaction } = await request<{ transaction: Transaction }>(
-    `/api/transactions/${encodeURIComponent(id)}/stage`,
-    { method: "POST", body: JSON.stringify({ stage }) }
-  );
-  // Every open list refetches, the same way a sample mutation triggers it.
-  bumpDataVersion();
-  return transaction;
+  if (!options) throw new TransactionsError("revision_required", 400);
+  try {
+    const { transaction } = await request<{ transaction: Transaction }>(
+      `/api/transactions/${encodeURIComponent(id)}/stage`,
+      { method: "POST", body: JSON.stringify({ stage, ...options }) }
+    );
+    return transaction;
+  } finally { bumpDataVersion(); }
 }
 
-export interface QuickCreateTransactionInput {
-  address: string;
-  city: string;
-  clientName: string;
-  side: Transaction["side"];
-  /** Dollars, as typed. Converted to integer cents before it leaves the browser. */
-  contractPrice: number;
-  /** ISO. */
-  closeDate?: string;
-  /**
-   * A contact at Representation this deal is for. The server reloads it and builds
-   * the client party from the stored contact; `clientName` is then ignored.
-   */
-  contactId?: string;
-}
+interface TransactionCreateBase { requestId?:string; address:string; clientName:string; contactId?:string }
+export type QuickCreateTransactionInput=TransactionCreateBase & (
+ | {side:"gc";city?:never;contractPrice?:never;closeDate?:never}
+ | {side:Exclude<Transaction["side"],"gc">;city:string;contractPrice:number;closeDate?:string;listingGoLiveDate?:string;listingExpirationDate?:string}
+);
 
 export async function createTransaction(input: QuickCreateTransactionInput): Promise<Transaction> {
   if ((await getTransactionSource()) === "sample") {
     await delay(220);
     return createSampleTransaction(input);
   }
+  if(input.side === "gc") {
+    try { return (await request<{transaction:Transaction}>("/api/transactions", {method:"POST",body:JSON.stringify({requestId:input.requestId??crypto.randomUUID(),side:"gc",transactionType:"general_contractor",addressLine1:input.address,...(input.contactId?{contactId:input.contactId}:{clientName:input.clientName})})})).transaction; }
+    finally { bumpDataVersion(); }
+  }
   const closingDate = input.closeDate ? input.closeDate.slice(0, 10) : undefined;
   const clientRole =
     input.side === "listing" ? "seller" : input.side === "landlord" ? "landlord" : input.side === "tenant" ? "tenant" : "buyer";
+  try {
   const { transaction } = await request<{ transaction: Transaction }>("/api/transactions", {
     method: "POST",
     body: JSON.stringify({
-      transactionType: "residential_sale",
+      requestId: input.requestId ?? crypto.randomUUID(),
+      transactionType: input.side === "landlord" || input.side === "tenant" ? "residential_lease" : "residential_sale",
       side: input.side,
       addressLine1: input.address,
       city: input.city,
       contractPriceCents: Math.round(input.contractPrice * 100),
       closingDate,
+      ...(input.listingGoLiveDate?{listingGoLiveDate:input.listingGoLiveDate}:{}),...(input.listingExpirationDate?{listingExpirationDate:input.listingExpirationDate}:{}),
       ...(input.contactId ? { contactId: input.contactId } : {}),
       parties:
         !input.contactId && input.clientName.trim()
@@ -180,6 +182,6 @@ export async function createTransaction(input: QuickCreateTransactionInput): Pro
           : [],
     }),
   });
-  bumpDataVersion();
   return transaction;
+  } finally { bumpDataVersion(); }
 }

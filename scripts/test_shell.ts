@@ -21,7 +21,7 @@ const src = (p: string) => readFileSync(p, "utf8");
 
 // --- One navigation definition ------------------------------------------------------
 check("the brokerage core leads the bar in order",
-  PRIMARY_NAV.map((i) => i.label).join("|") === "Home|Listings|Contacts|Transactions");
+  PRIMARY_NAV.map((i) => i.label).join("|") === "Home|Listings|Contacts|Transactions|Tools");
 check("AI is secondary and last", SECONDARY_NAV.some((i) => i.label === "AI") &&
   NAV_ITEMS[NAV_ITEMS.length - 1].label === "AI");
 check("every section is either primary or secondary, once",
@@ -56,8 +56,8 @@ check("no rail padding is left behind", !/pl-16|pl-60/.test(shell));
 check("content is wide but bounded", shell.includes("max-w-[1520px]") && bar.includes("max-w-[1520px]"));
 check("the bar is always black with the dark token scope", bar.includes('className="dark sticky top-0'));
 check("phones get a scrolling section strip, not a hamburger",
-  bar.includes("function MobileNav") && bar.includes("overflow-x-auto") && bar.includes("lg:hidden"));
-check("the desktop tabs appear only where they fit", bar.includes('className="ml-2 hidden items-center gap-1.5 lg:flex'));
+  bar.includes("function MobileNav") && bar.includes("overflow-x-auto") && bar.includes("xl:hidden"));
+check("the desktop tabs appear only where they fit", /<nav[^>]+aria-label="Primary"[^>]+className="[^"]*\bhidden\b[^"]*\bxl:flex\b/.test(bar));
 check("search opens the one palette from both controls",
   (bar.match(/onClick=\{\(\) => setCommandOpen\(true\)\}/g) ?? []).length === 2);
 check("no notification count is invented", !/unread\s*=\s*\d/.test(src("components/layout/notifications-bell.tsx")));
@@ -68,9 +68,9 @@ const pt = src("components/layout/page-transition.tsx");
 const css = src("app/globals.css");
 check("navigation is a real router.push, never local state", pt.includes("router.push(href)"));
 check("only the page content transitions, keyed by pathname", pt.includes("key={pathname}"));
-check("exit fits the brief (180–250 ms)", /EXIT_MS = (1[89]\d|2[0-4]\d|250);/.test(pt) &&
-  /fm-page-exit (1[89]\d|2[0-4]\d|250)ms/.test(css));
-check("enter fits the brief (300–450 ms)", /fm-page-enter (3\d\d|4[0-4]\d|450)ms/.test(css));
+check("navigation exits promptly and matches its CSS duration", /EXIT_MS = 90;/.test(pt) &&
+  /fm-page-exit 90ms/.test(css));
+check("entry stays lightweight (220 ms)", /fm-page-enter 220ms/.test(css));
 check("a navigation that never lands cannot leave the page invisible", pt.includes("EXIT_SAFETY_MS"));
 check("the arriving page never inherits the exit state", pt.includes("leavingFrom === pathname"));
 check("reduced motion skips the exit entirely", pt.includes("prefers-reduced-motion: reduce") &&
@@ -80,7 +80,7 @@ check("modifier-clicks and new tabs keep native behaviour",
 check("a settled page has no transform (no fixed-position trap)",
   /@keyframes fm-page-enter[\s\S]{0,200}transform: none/.test(css));
 check("phones get shorter, vertical-only motion",
-  /max-width: 767px[\s\S]{0,120}fm-page-enter[\s\S]{0,60}animation-duration: 300ms/.test(css) &&
+  /max-width: 767px[\s\S]{0,120}fm-page-enter[\s\S]{0,60}animation-duration: 180ms/.test(css) &&
     !/translateX/.test(css));
 check("⌘K navigates through the same path",
   src("components/layout/command-palette.tsx").includes("navigate(href)"));

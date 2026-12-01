@@ -45,6 +45,11 @@ import { sampleDashboardEnabled } from "../lib/flags.ts";
 import { sampleBrokerageMetrics } from "../lib/data/sample-metrics.ts";
 import { isFirstUse, leaderboardVisible, mlsIsCompact } from "../lib/metrics/home-layout.ts";
 import { DEFAULT_WIDGET_ORDER } from "../lib/stores/widget-order.ts";
+import { activeClientsHref } from "../lib/metrics/links.ts";
+import { parseContactQuery } from "../lib/contacts/filters.ts";
+import { leadMatches } from "../lib/contacts/windows.ts";
+import { listSampleLeads } from "../lib/data/sample-leads.ts";
+import { ROUTES } from "../lib/routes.ts";
 
 /**
  * A file's code, with comments stripped.
@@ -204,20 +209,25 @@ check("follow-up duty comes from a stored date, never from silence", (() => {
 // --- Authorization -------------------------------------------------------------------
 check("transaction aggregates use the list's own visibility predicate", (() => {
   const src = readFileSync("lib/transactions/metrics.ts", "utf8");
-  const uses = src.match(/visibleTo\(ctx\.actor\)/g) ?? [];
-  return src.includes('import { visibleTo } from "./service.ts"') && uses.length >= 4;
+  const salesScope = /const\s+salesScope\s*=\s*\(ctx:\s*Ctx\)\s*=>\s*and\(visibleTo\(ctx\.actor\),\s*ne\(transactions\.side,\s*"gc"\)\)/.test(src);
+  const uses = src.match(/salesScope\(ctx\)/g) ?? [];
+  return src.includes('import { visibleTo } from "./service.ts"') && salesScope && uses.length >= 4;
 })());
 check("contact aggregates use the list's own visibility predicate", (() => {
   const src = readFileSync("lib/contacts/metrics.ts", "utf8");
   const uses = src.match(/visibleTo\(ctx\.actor\)/g) ?? [];
-  return src.includes('import { visibleTo } from "./service.ts"') && uses.length >= 4;
+  return /import\s*\{[^}]*\bvisibleTo\b[^}]*\}\s*from "\.\/service\.ts"/.test(src) && uses.length >= 4;
 })());
 check("no metrics query runs without the predicate", (() => {
   for (const path of ["lib/transactions/metrics.ts", "lib/contacts/metrics.ts"]) {
     const src = code(path);
     // Query builders only — `Array.from` is not a table read.
     const selects = src.match(/^\s*\.from\(/gm) ?? [];
-    const guarded = (src.match(/visibleTo\(ctx\.actor\)/g) ?? []).length;
+    const hasSalesScope = /const\s+salesScope\s*=\s*\(ctx:\s*Ctx\)\s*=>\s*and\(visibleTo\(ctx\.actor\),\s*ne\(transactions\.side,\s*"gc"\)\)/.test(src);
+    // A composed sales scope counts only when it still intersects the same
+    // ownership predicate with the GC exclusion. Its definition is not a read.
+    const guarded = (src.match(/visibleTo\(ctx\.actor\)/g) ?? []).length - (hasSalesScope ? 1 : 0)
+      + (hasSalesScope ? (src.match(/salesScope\(ctx\)/g) ?? []).length : 0);
     // agentNames and activeAgentCount are display-name and headcount lookups
     // on the user tables; they carry no brokerage-owned rows, so they are the
     // only reads permitted to run without the ownership predicate.
@@ -384,10 +394,25 @@ check("the removed KPI cards are really gone", (() => {
 })());
 check("the brief carries the four headline figures", (() => {
   const src = readFileSync("components/home/daily-brief.tsx", "utf8");
-  return ["Active transactions", "Pipeline value", "Projected commission", "Active clients"].every(
+  return ["Active transactions", "Pipeline value", "Projected gross commission", "Active clients"].every(
     (label) => src.includes(`label: "${label}"`)
   );
 })());
+check("Home's Active clients drill-through is a supported Contacts stage query", (() => {
+  const url = new URL(activeClientsHref(), "https://example.test");
+  const parsed = parseContactQuery((key) => url.searchParams.get(key));
+  return url.pathname === ROUTES.contacts && parsed.ok &&
+    parsed.query.stage?.join() === ACTIVE_CLIENT_STAGES.join() && !url.searchParams.has("view");
+})());
+check("the drill-through includes exactly the stages counted as active clients", (() => {
+  const url = new URL(activeClientsHref(), "https://example.test");
+  const parsed = parseContactQuery((key) => url.searchParams.get(key));
+  if (!parsed.ok) return false;
+  const contact = listSampleLeads()[0];
+  return ALL_CONTACT_STAGES.every(stage => leadMatches({ ...contact, stage }, parsed.query, NOW) ===
+    (ACTIVE_CLIENT_STAGES as readonly string[]).includes(stage));
+})());
+check("the Active clients figure uses the same tested drill-through", code("components/home/daily-brief.tsx").includes('href={figure.label === "Active clients" ? activeClientsHref() : ROUTES.transactions}'));
 check("a figure the source cannot state is an em dash, never a zero", (() => {
   const src = code("components/home/daily-brief.tsx");
   return src.includes('{figure.value ?? "—"}') && /value: deals \? /.test(src);
@@ -472,7 +497,8 @@ check("the recent-activity feed reads events, not the audit log", (() => {
 })());
 check("needs-attention has no score, only dated facts", (() => {
   const src = code("components/home/widgets/compliance.tsx");
-  return !/score|health|\/100/i.test(src) && src.includes("daysAway");
+  const timing = code("lib/metrics/attention.ts");
+  return !/score|health|\/100/i.test(src + timing) && src.includes("item.dueDate") && src.includes("attentionHint(item)") && timing.includes("daysAway");
 })());
 
 // --- Focus order matches what is on screen -------------------------------------------

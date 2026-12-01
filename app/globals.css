@@ -26,13 +26,15 @@
     --secondary: 0 0% 94%;
     --secondary-foreground: 0 0% 0%;
     --muted: 0 0% 96%;
-    --muted-foreground: 0 0% 55%;
+    /* Brand gray is a primitive; small text needs a darker semantic ink. */
+    --muted-foreground: 0 0% 40%;
     --accent: 0 0% 94%;
     --accent-foreground: 0 0% 0%;
     --destructive: 0 23% 44%;
     --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 92%;
-    --input: 0 0% 89%;
+    --border: 0 0% 89%;
+    /* Controls need a visible boundary; decorative dividers stay quieter. */
+    --input: 0 0% 54%;
     --ring: 0 0% 0%;
     --track: 0 0% 92%;
     --tint: 0 0% 96%;
@@ -53,6 +55,15 @@
     --status-bad-bg: 0 18% 95%;
 
     --radius: 1rem;
+
+    /* Neutral elevation: contact, ambient depth, then a restrained top glint. */
+    --shadow-card: 0 1px 3px rgb(0 0 0 / 0.045), 0 10px 28px -12px rgb(0 0 0 / 0.12), 0 28px 48px -32px rgb(0 0 0 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.95);
+    --shadow-card-hover: 0 2px 4px rgb(0 0 0 / 0.055), 0 12px 30px -12px rgb(0 0 0 / 0.14), 0 28px 48px -28px rgb(0 0 0 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.95);
+    --shadow-pop: 0 4px 12px rgb(0 0 0 / 0.08), 0 12px 32px rgb(0 0 0 / 0.10), inset 0 1px 0 rgb(255 255 255 / 0.95);
+    --icon-glass-top: 0 0% 100%;
+    --icon-glass-bottom: 0 0% 93%;
+    --icon-glass-border: 0 0% 0% / 0.08;
+    --shadow-icon-glass: inset 0 1px 0 rgb(255 255 255 / 0.95), inset 0 -1px 0 rgb(0 0 0 / 0.025), 0 2px 3px rgb(0 0 0 / 0.04), 0 5px 12px -8px rgb(0 0 0 / 0.18);
   }
 
   .dark {
@@ -67,13 +78,13 @@
     --secondary: 0 0% 12%;
     --secondary-foreground: 0 0% 100%;
     --muted: 0 0% 10%;
-    --muted-foreground: 0 0% 55%;
+    --muted-foreground: 0 0% 64%;
     --accent: 0 0% 12%;
     --accent-foreground: 0 0% 100%;
     --destructive: 0 25% 65%;
     --destructive-foreground: 0 0% 0%;
     --border: 0 0% 15%;
-    --input: 0 0% 18%;
+    --input: 0 0% 46%;
     --ring: 0 0% 100%;
     --track: 0 0% 15%;
     --tint: 0 0% 10%;
@@ -92,6 +103,14 @@
     --status-warn-bg: 42 18% 9%;
     --status-bad: 0 20% 66%;
     --status-bad-bg: 0 16% 10%;
+
+    --shadow-card: 0 1px 3px rgb(0 0 0 / 0.32), 0 12px 28px -16px rgb(0 0 0 / 0.8), inset 0 1px 0 rgb(255 255 255 / 0.045);
+    --shadow-card-hover: 0 2px 4px rgb(0 0 0 / 0.4), 0 14px 30px -16px rgb(0 0 0 / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    --shadow-pop: 0 8px 24px rgb(0 0 0 / 0.45), 0 24px 48px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    --icon-glass-top: 0 0% 22%;
+    --icon-glass-bottom: 0 0% 11%;
+    --icon-glass-border: 0 0% 100% / 0.1;
+    --shadow-icon-glass: inset 0 1px 0 rgb(255 255 255 / 0.11), inset 0 -1px 0 rgb(0 0 0 / 0.2), 0 2px 4px rgb(0 0 0 / 0.3), 0 6px 12px -8px rgb(0 0 0 / 0.7);
   }
 
   * {
@@ -108,6 +127,62 @@
 
   :focus-visible {
     @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+}
+
+@layer components {
+  .fm-wordmark {
+    position: relative;
+    padding-bottom: 6px;
+    font-family: var(--font-archivo-black), Arial, sans-serif;
+    font-size: 1.1rem;
+    font-weight: 400;
+    letter-spacing: -0.055em;
+    line-height: 1;
+    text-rendering: optimizeLegibility;
+  }
+  .fm-wordmark::after {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    left: 0;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.5;
+    content: "";
+  }
+  .fm-interactive-card {
+    transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+  }
+  .fm-interactive-card:hover,
+  .fm-interactive-card:focus-within {
+    transform: translateY(-3px);
+    box-shadow: var(--shadow-card-hover);
+  }
+  /* A small polished icon well, not a blurred content surface. Keep layout
+     and radius on the consumer; this class owns its material and icon ink. */
+  .fm-icon-glass {
+    border: 1px solid hsl(var(--icon-glass-border));
+    background-color: hsl(var(--card));
+    background-image: linear-gradient(145deg, hsl(var(--icon-glass-top)), hsl(var(--icon-glass-bottom)));
+    box-shadow: var(--shadow-icon-glass);
+    color: hsl(var(--foreground));
+  }
+
+  @media (forced-colors: active) {
+    .fm-icon-glass {
+      border-color: CanvasText;
+      background: Canvas;
+      box-shadow: none;
+      color: CanvasText;
+    }
   }
 }
 
@@ -176,34 +251,34 @@
 }
 
 .fm-page-enter {
-  animation: fm-page-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fm-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .fm-page-exit {
-  animation: fm-page-exit 190ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: fm-page-exit 90ms cubic-bezier(0.4, 0, 1, 1) forwards;
   pointer-events: none;
 }
 
 .fm-rise {
-  animation: fm-rise 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fm-rise 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .fm-rise-delay-1 {
-  animation-delay: 90ms;
+  animation-delay: 35ms;
 }
 
 .fm-rise-delay-2 {
-  animation-delay: 180ms;
+  animation-delay: 70ms;
 }
 
 /* Phones: shorter, lighter motion. Vertical only — nothing that could be
    mistaken for a browser back/forward swipe. */
 @media (max-width: 767px) {
   .fm-page-enter {
-    animation-duration: 300ms;
+    animation-duration: 180ms;
   }
   .fm-rise {
-    animation-duration: 440ms;
+    animation-duration: 240ms;
   }
 }
 

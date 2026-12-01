@@ -12,15 +12,17 @@
  * This is not an opportunity or a deal forecast. It is what the client asked for,
  * stored so that a later search can use it without reading a paragraph.
  */
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { IconWell } from "@/components/ui/icon-well";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { createNeed, getNeeds, LeadsError, updateNeed, type NeedView } from "@/lib/data/adapters/leads";
+import { createNeed, getNeedsPage, LeadsError, updateNeed, type NeedView } from "@/lib/data/adapters/leads";
 import { useQuery } from "@/lib/data/hooks";
 import {
   NEED_FINANCING,
@@ -30,8 +32,6 @@ import {
   NEED_LIMITS,
   NEED_PROPERTY_TYPES,
   NEED_PROPERTY_TYPE_LABELS,
-  NEED_STATUS_LABELS,
-  summarizeNeed,
   type CreateNeedInput,
   type NeedFinancing,
   type NeedKind,
@@ -39,6 +39,8 @@ import {
   type NeedStatus,
 } from "@/lib/contacts/needs";
 import { TagInput } from "./tag-input";
+import { NeedSummary } from "./need-summary";
+import type { HistoryPage } from "@/lib/contacts/history";
 
 const dollars = (cents: number | null) => (cents == null ? "" : String(cents / 100));
 const toCents = (text: string): number | null => {
@@ -56,8 +58,10 @@ const toInt = (text: string): number | null | typeof NaN => {
 
 interface FormState {
   kind: NeedKind;
+  kindOther: string;
   areas: string[];
   propertyTypes: NeedPropertyType[];
+  propertyTypeOther: string;
   priceMin: string;
   priceMax: string;
   minBeds: string;
@@ -66,20 +70,23 @@ interface FormState {
   timelineNote: string;
   minSqft: string;
   financing: NeedFinancing | "";
+  financingOther: string;
   mustHaves: string[];
   avoid: string[];
   additional: string;
 }
 
 function blank(): FormState {
-  return { kind: "buy", areas: [], propertyTypes: [], priceMin: "", priceMax: "", minBeds: "", minBaths: "", targetDate: "", timelineNote: "", minSqft: "", financing: "", mustHaves: [], avoid: [], additional: "" };
+  return { kind: "buy", kindOther: "", areas: [], propertyTypes: [], propertyTypeOther: "", priceMin: "", priceMax: "", minBeds: "", minBaths: "", targetDate: "", timelineNote: "", minSqft: "", financing: "", financingOther: "", mustHaves: [], avoid: [], additional: "" };
 }
 
 function fromNeed(n: NeedView): FormState {
   return {
     kind: n.kind,
+    kindOther: n.kindOther ?? "",
     areas: n.areas,
     propertyTypes: n.propertyTypes,
+    propertyTypeOther: n.propertyTypeOther ?? "",
     priceMin: dollars(n.priceMinCents),
     priceMax: dollars(n.priceMaxCents),
     minBeds: n.minBeds == null ? "" : String(n.minBeds),
@@ -88,6 +95,7 @@ function fromNeed(n: NeedView): FormState {
     timelineNote: n.timelineNote ?? "",
     minSqft: n.minSqft == null ? "" : String(n.minSqft),
     financing: n.financing ?? "",
+    financingOther: n.financingOther ?? "",
     mustHaves: n.mustHaves,
     avoid: n.avoid,
     additional: n.additionalRequirements ?? "",
@@ -96,6 +104,9 @@ function fromNeed(n: NeedView): FormState {
 
 /** The request for a form, or the field that cannot be sent. */
 function toRequest(s: FormState): { ok: true; body: CreateNeedInput } | { ok: false; field: string; message: string } {
+  if (s.kind === "other" && !s.kindOther.trim()) return { ok: false, field: "need-kind-other", message: "Describe the other need." };
+  if (s.propertyTypes.includes("other") && !s.propertyTypeOther.trim()) return { ok: false, field: "need-property-type-other", message: "Describe the other property type." };
+  if (s.financing === "other" && !s.financingOther.trim()) return { ok: false, field: "need-financing-other", message: "Describe the other financing." };
   const min = toCents(s.priceMin);
   const max = toCents(s.priceMax);
   if (Number.isNaN(min)) return { ok: false, field: "need-price-min", message: "Enter the minimum budget as a number." };
@@ -111,8 +122,10 @@ function toRequest(s: FormState): { ok: true; body: CreateNeedInput } | { ok: fa
     ok: true,
     body: {
       kind: s.kind,
+      kindOther: s.kind === "other" ? s.kindOther.trim() : null,
       areas: s.areas,
       propertyTypes: s.propertyTypes,
+      propertyTypeOther: s.propertyTypes.includes("other") ? s.propertyTypeOther.trim() : null,
       priceMinCents: min,
       priceMaxCents: max,
       minBeds: beds as number | null,
@@ -121,6 +134,7 @@ function toRequest(s: FormState): { ok: true; body: CreateNeedInput } | { ok: fa
       targetDate: s.targetDate || null,
       timelineNote: s.timelineNote.trim() || null,
       financing: s.financing || null,
+      financingOther: s.financing === "other" ? s.financingOther.trim() : null,
       mustHaves: s.mustHaves,
       avoid: s.avoid,
       additionalRequirements: s.additional.trim() || null,
@@ -128,7 +142,7 @@ function toRequest(s: FormState): { ok: true; body: CreateNeedInput } | { ok: fa
   };
 }
 
-function NeedForm({
+export function NeedForm({
   initial,
   saving,
   onSubmit,
@@ -142,7 +156,7 @@ function NeedForm({
   submitLabel: string;
 }) {
   const [s, setS] = useState(initial);
-  const [more, setMore] = useState(false);
+  const [more, setMore] = useState(initial.financing === "other");
   const [error, setError] = useState<{ field: string; message: string } | null>(null);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setS((v) => ({ ...v, [key]: value }));
 
@@ -154,6 +168,7 @@ function NeedForm({
     e.preventDefault();
     const req = toRequest(s);
     if (!req.ok) {
+      if (req.field === "need-financing-other" || req.field === "need-sqft") setMore(true);
       setError({ field: req.field, message: req.message });
       return;
     }
@@ -164,7 +179,7 @@ function NeedForm({
   const invalid = (id: string) => (error?.field === id ? true : undefined);
 
   return (
-    <form onSubmit={submit} className="mt-3 grid gap-3 rounded-panel border border-border p-4" aria-label="Client need">
+    <form onSubmit={submit} className="mt-3 grid min-w-0 gap-4 rounded-panel border border-border bg-tint p-4" aria-label="Client need">
       <div className="grid gap-1.5">
         <Label htmlFor="need-kind">Need type</Label>
         <Select value={s.kind} onValueChange={(v) => set("kind", v as NeedKind)} disabled={saving}>
@@ -180,6 +195,13 @@ function NeedForm({
           </SelectContent>
         </Select>
       </div>
+
+      {s.kind === "other" && (
+        <div className="grid gap-1.5">
+          <Label htmlFor="need-kind-other">Describe other need</Label>
+          <Input id="need-kind-other" value={s.kindOther} onChange={(e) => set("kindOther", e.target.value)} maxLength={NEED_LIMITS.otherDescription} disabled={saving} aria-required="true" aria-invalid={invalid("need-kind-other")} aria-describedby={invalid("need-kind-other") ? "need-form-error" : undefined} placeholder="What is the client trying to accomplish?" />
+        </div>
+      )}
 
       <TagInput id="need-areas" label="Areas" values={s.areas} onChange={(v) => set("areas", v)} max={NEED_LIMITS.areas} itemMax={NEED_LIMITS.itemLength} placeholder="City or neighborhood" disabled={saving} />
 
@@ -200,9 +222,15 @@ function NeedForm({
             </div>
           ))}
         </div>
+        {s.propertyTypes.includes("other") && (
+          <div className="mt-2 grid gap-1.5">
+            <Label htmlFor="need-property-type-other">Describe other property type</Label>
+            <Input id="need-property-type-other" value={s.propertyTypeOther} onChange={(e) => set("propertyTypeOther", e.target.value)} maxLength={NEED_LIMITS.otherDescription} disabled={saving} aria-required="true" aria-invalid={invalid("need-property-type-other")} aria-describedby={invalid("need-property-type-other") ? "need-form-error" : undefined} placeholder="For example, co-op or mixed-use" />
+          </div>
+        )}
       </fieldset>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-4">
         <div className="grid gap-1.5">
           <Label htmlFor="need-price-min">Budget minimum ($)</Label>
           <Input id="need-price-min" inputMode="decimal" value={s.priceMin} onChange={(e) => set("priceMin", e.target.value)} disabled={saving} aria-invalid={invalid("need-price-min")} placeholder="600000" />
@@ -221,7 +249,7 @@ function NeedForm({
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="need-target-date">Target date</Label>
-          <Input id="need-target-date" type="date" value={s.targetDate} onChange={(e) => set("targetDate", e.target.value)} disabled={saving} />
+          <Input id="need-target-date" type="date" value={s.targetDate} onChange={(e) => set("targetDate", e.target.value)} disabled={saving} className="min-w-0" />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="need-timeline-note">Timeline note</Label>
@@ -257,6 +285,12 @@ function NeedForm({
                 </Select>
               </div>
             </div>
+            {s.financing === "other" && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="need-financing-other">Describe other financing</Label>
+                <Input id="need-financing-other" value={s.financingOther} onChange={(e) => set("financingOther", e.target.value)} maxLength={NEED_LIMITS.otherDescription} disabled={saving} aria-required="true" aria-invalid={invalid("need-financing-other")} aria-describedby={invalid("need-financing-other") ? "need-form-error" : undefined} placeholder="For example, seller financing" />
+              </div>
+            )}
             <TagInput id="need-must-haves" label="Must-haves" values={s.mustHaves} onChange={(v) => set("mustHaves", v)} max={NEED_LIMITS.mustHaves} itemMax={NEED_LIMITS.itemLength} placeholder="Pool, garage…" disabled={saving} />
             <TagInput id="need-avoid" label="Avoid" values={s.avoid} onChange={(v) => set("avoid", v)} max={NEED_LIMITS.avoid} itemMax={NEED_LIMITS.itemLength} placeholder="Busy street, HOA…" disabled={saving} />
             <div className="grid gap-1.5">
@@ -268,7 +302,7 @@ function NeedForm({
       </div>
 
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p id="need-form-error" role="alert" className="text-sm text-destructive">
           {error.message}
         </p>
       )}
@@ -284,36 +318,27 @@ function NeedForm({
   );
 }
 
-function NeedSummary({ need }: { need: NeedView }) {
-  const { headline, lines } = summarizeNeed(need);
-  return (
-    <div data-testid="need-summary">
-      <p className="text-sm font-semibold">
-        {headline}
-        {need.status !== "active" && <span className="ml-2 text-xs font-normal text-muted-foreground">{NEED_STATUS_LABELS[need.status]}</span>}
-      </p>
-      {lines.length > 0 ? (
-        <ul className="mt-1 space-y-0.5 text-sm text-muted-foreground">
-          {lines.map((l) => (
-            <li key={l} className="break-words">
-              {l}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-1 text-sm text-muted-foreground">No details added yet.</p>
-      )}
-    </div>
-  );
-}
-
-export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; canWrite: boolean; available: boolean }) {
-  const { data, loading, error, refetch } = useQuery<NeedView[]>(() => getNeeds(leadId), [leadId]);
+export function LeadNeeds({ leadId, canWrite, available, refreshKey = 0 }: { leadId: string; canWrite: boolean; available: boolean; refreshKey?: number }) {
+  const { data, loading, error, refetch } = useQuery<HistoryPage<NeedView>>(() => getNeedsPage(leadId), [leadId, refreshKey]);
+  const [older, setOlder] = useState<{ head: HistoryPage<NeedView>; items: NeedView[]; hasMore: boolean; nextCursor: string | null } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [pageProblem, setPageProblem] = useState<string | null>(null);
+  const pageRequest = useRef(0);
   const [mode, setMode] = useState<{ kind: "add" } | { kind: "edit"; need: NeedView } | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [showOthers, setShowOthers] = useState(false);
+
+  // A successful write/refetch restarts the ordered stream. A moved status can
+  // change page position, so stale older pages must not stay attached to it.
+  useEffect(() => {
+    pageRequest.current++;
+    setOlder(null);
+    setLoadingOlder(false);
+    setPageProblem(null);
+    return () => { pageRequest.current++; };
+  }, [data, leadId, refreshKey]);
 
   const [forLead, setForLead] = useState(leadId);
   if (forLead !== leadId) {
@@ -346,17 +371,43 @@ export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; can
     }
   }
 
-  const needs = data ?? [];
+  const currentOlder = older?.head === data ? older : null;
+  const needs = [...(data?.items ?? []), ...(currentOlder?.items ?? [])];
+  const hasMore = currentOlder ? currentOlder.hasMore : data?.hasMore ?? false;
+  const nextCursor = currentOlder ? currentOlder.nextCursor : data?.nextCursor;
+  async function loadOlder() {
+    if (!data || !nextCursor || loading || loadingOlder || saving) return;
+    const head = data;
+    const request = ++pageRequest.current;
+    setLoadingOlder(true);
+    setPageProblem(null);
+    try {
+      const page = await getNeedsPage(leadId, nextCursor);
+      if (request !== pageRequest.current) return;
+      setOlder((previous) => {
+        const existing = previous?.head === head ? previous.items : [];
+        const seen = new Set([...head.items, ...existing].map((need) => need.id));
+        return { head, items: [...existing, ...page.items.filter((need) => !seen.has(need.id))], hasMore: page.hasMore, nextCursor: page.nextCursor };
+      });
+    } catch {
+      if (request === pageRequest.current) setPageProblem("More needs could not be loaded. Try again.");
+    } finally {
+      if (request === pageRequest.current) setLoadingOlder(false);
+    }
+  }
   const active = needs.filter((n) => n.status === "active");
   const others = needs.filter((n) => n.status !== "active");
   const setStatus = (n: NeedView, status: NeedStatus, done: string) => void run(() => updateNeed(leadId, n.id, { status }), done);
 
   return (
     <section aria-labelledby="lead-needs-heading" data-testid="lead-needs">
-      <div className="flex items-center justify-between gap-3">
-        <h3 id="lead-needs-heading" className="text-micro">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+        <IconWell icon={Target} />
+        <h3 id="lead-needs-heading" className="text-[15px] font-semibold">
           Client needs
         </h3>
+        </div>
         {available && canWrite && !mode && (
           <Button type="button" size="sm" variant="outline" onClick={() => { setProblem(null); setMessage(null); setMode({ kind: "add" }); }}>
             {needs.length === 0 ? "Add client need" : "Add another"}
@@ -365,13 +416,14 @@ export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; can
       </div>
 
       {!available ? (
-        <p className="mt-2 text-sm text-muted-foreground">Client needs are not available with sample data.</p>
+        <p className="mt-3 rounded-panel border border-border bg-tint p-4 text-[13px] leading-relaxed text-muted-foreground">Client needs are not available with sample data.</p>
       ) : !data && loading ? (
         <Skeleton className="mt-3 h-16 w-full" />
       ) : error && !data ? (
-        <p role="status" className="mt-2 text-sm text-muted-foreground">
-          Client needs could not be loaded.
-        </p>
+        <div role="alert" className="mt-3 rounded-panel border border-border bg-tint p-4 text-sm">
+          <p>Client needs could not be loaded.</p>
+          <Button type="button" size="sm" variant="outline" className="mt-3" onClick={refetch}>Try again</Button>
+        </div>
       ) : (
         <>
           {mode?.kind === "add" && (
@@ -381,13 +433,13 @@ export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; can
             <NeedForm initial={fromNeed(mode.need)} saving={saving} submitLabel="Save changes" onCancel={() => setMode(null)} onSubmit={(body) => void run(() => updateNeed(leadId, mode.need.id, body), "Client need updated.")} />
           )}
 
-          {!mode && needs.length === 0 && <p className="mt-2 text-sm text-muted-foreground">No client needs added.</p>}
+          {!mode && needs.length === 0 && <p className="mt-3 rounded-panel border border-dashed border-input px-4 py-5 text-[13px] text-muted-foreground">No client needs added.</p>}
 
           {active.map((n) => (
-            <div key={n.id} className={mode ? "hidden" : "mt-3 rounded-panel bg-tint p-3"}>
+            <div key={n.id} className={mode ? "hidden" : "mt-3 rounded-panel border border-border bg-tint p-4"}>
               <NeedSummary need={n} />
               {canWrite && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
+                <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3">
                   <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setMode({ kind: "edit", need: n })}>
                     Edit
                   </Button>
@@ -413,10 +465,10 @@ export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; can
               {showOthers && (
                 <div id="lead-other-needs" className="mt-1 space-y-2">
                   {others.map((n) => (
-                    <div key={n.id} className="rounded-panel border border-border p-3">
+                    <div key={n.id} className="rounded-panel border border-border p-4">
                       <NeedSummary need={n} />
                       {canWrite && (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
+                        <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3">
                           <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setStatus(n, "active", "Client need reactivated.")}>
                             Reactivate
                           </Button>
@@ -433,8 +485,18 @@ export function LeadNeeds({ leadId, canWrite, available }: { leadId: string; can
               )}
             </div>
           )}
+          {!mode && (hasMore || currentOlder) && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <Button type="button" size="sm" variant="outline" className="aria-disabled:cursor-default aria-disabled:opacity-60" aria-disabled={loadingOlder || loading || saving || !hasMore} onClick={() => void loadOlder()}>
+                {!hasMore ? "All needs loaded" : loadingOlder ? "Loading needs…" : "Load older needs"}
+              </Button>
+              <p className="text-xs text-muted-foreground">{needs.length} needs loaded</p>
+            </div>
+          )}
+          {pageProblem && <p role="alert" className="mt-3 text-sm text-destructive">{pageProblem}</p>}
         </>
       )}
+      {available && error && data && <p role="alert" className="mt-3 text-sm text-muted-foreground">Client needs could not be refreshed. <button type="button" className="min-h-10 rounded-md px-1 font-semibold underline underline-offset-4" onClick={refetch}>Try again</button></p>}
 
       {problem && (
         <p role="alert" className="mt-2 text-sm text-destructive">

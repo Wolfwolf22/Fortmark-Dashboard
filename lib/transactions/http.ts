@@ -30,8 +30,19 @@ export function failure(reason: ServiceFailure): NextResponse {
       return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE });
     case "no_identity":
       return NextResponse.json({ error: "no_identity" }, { status: 403, headers: NO_STORE });
+    case "actual_closing_date_changed":case "closing_review_not_available":case "closing_review_required":case "workflow_not_allowed":case "workflow_limit":case "reopen_pending":case "close_ack_required":case "terminal_reason_required":case "document_center_not_available":case "closing_documents_need_replacement":
+      return NextResponse.json({error:reason},{status:409,headers:NO_STORE});
+    case "invalid_actual_closing_date":case "invalid_closing_review":case "invalid_workflow":return NextResponse.json({error:reason},{status:400,headers:NO_STORE});
     case "invalid_transition":
       return NextResponse.json({ error: "invalid_transition" }, { status: 409, headers: NO_STORE });
+    case "conflict": case "request_conflict": case "closing_deadline_conflict": case "invalid_deadline_transition": case "checklist_incomplete": case "checklist_not_ready": case "invalid_checklist_transition": case "attachment_required": case "attachment_requires_reopen": case "attachment_limit": case "vendor_unavailable": case "vendor_detail_not_current": case "property_changed": case "property_linked": case "property_import_unavailable": case "property_ambiguous": case "tour_link_contact_conflict": case "gc_not_configured":
+      return NextResponse.json({ error: reason }, { status: 409, headers: NO_STORE });
+    case "invalid_attachment": case "invalid_vendor_details": case "invalid_property": case "invalid_tour_link": return NextResponse.json({ error: reason }, { status: 400, headers: NO_STORE });
+    case "property_not_found": return NextResponse.json({ error: reason }, { status: 404, headers: NO_STORE });
+    case "file_too_large": return NextResponse.json({ error: reason }, { status: 413, headers: NO_STORE });
+    case "attachment_not_configured": case "attachment_unavailable": case "property_not_configured": case "property_unavailable": return NextResponse.json({ error: reason }, { status: 503, headers: NO_STORE });
+    case "invalid_transaction":
+      return NextResponse.json({ error: "invalid", fields: ["transaction"] }, { status: 400, headers: NO_STORE });
     case "invalid_contact":
       return NextResponse.json({ error: "invalid", fields: ["contactId"] }, { status: 400, headers: NO_STORE });
     case "invalid_assignee":
@@ -56,5 +67,15 @@ export async function actorOrResponse(clerkUserId: string) {
 export function unexpected(error: unknown): NextResponse {
   console.error(`[transactions] unexpected failure${error instanceof Error ? `: ${error.name}` : ""}`);
   return NextResponse.json({ error: "Service unavailable" }, { status: 503, headers: NO_STORE });
+}
+
+/** Count actual UTF-8 bytes; request length is only an early refusal. */
+export async function readTransactionBody(request: Request): Promise<{ ok: true; body: unknown } | { ok: false }> {
+  if (!request.body || Number(request.headers.get("content-length")) > 65536) return { ok: false };
+  const reader = request.body.getReader(), chunks: Uint8Array[] = []; let bytes = 0;
+  try { while (true) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.byteLength; if (bytes > 65536) { await reader.cancel(); return { ok: false }; } chunks.push(chunk.value); }
+    const data = new Uint8Array(bytes); let offset = 0; for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+    return { ok: true, body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data)) };
+  } catch { return { ok: false }; } finally { reader.releaseLock(); }
 }
 

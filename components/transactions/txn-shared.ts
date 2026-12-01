@@ -2,7 +2,8 @@
  * Small helpers shared by the transactions board, table, and drawer.
  * Lives here (not lib/) so the transactions feature stays self-contained.
  */
-import type { Transaction, TransactionStage } from "@/lib/data/types";
+import { daysUntilTransactionDay } from "@/lib/transactions/calendar-days";
+import { TRANSACTION_STAGE_LABELS, type Transaction, type TransactionStage } from "@/lib/data/types";
 import { nextStage as lifecycleNext } from "@/lib/transactions/stages";
 
 export const SIDE_LABELS: Record<Transaction["side"], string> = {
@@ -11,6 +12,7 @@ export const SIDE_LABELS: Record<Transaction["side"], string> = {
   dual: "Both sides",
   landlord: "Landlord side",
   tenant: "Tenant side",
+  gc: "GC / General contractor",
 };
 
 export const SIDE_SHORT: Record<Transaction["side"], string> = {
@@ -19,24 +21,19 @@ export const SIDE_SHORT: Record<Transaction["side"], string> = {
   dual: "Dual",
   landlord: "Landlord",
   tenant: "Tenant",
+  gc: "GC",
 };
 
 /**
- * Whole days from now to the scheduled close, or null when no close date has
- * been entered. Anchored to the top of the current hour (same anchoring as
- * the sample set) so the value is deterministic within the hour.
+ * Calendar days until scheduled close in New York; due today remains zero.
  */
 export function daysToClose(closeDateIso: string | undefined): number | null {
-  if (!closeDateIso) return null;
-  const anchor = new Date();
-  anchor.setMinutes(0, 0, 0);
-  return Math.round(
-    (new Date(closeDateIso).getTime() - anchor.getTime()) / 86400000
-  );
+  return daysUntilTransactionDay(closeDateIso);
 }
 
 /** "16d to close" / "closes today" / "3d past close" / "closed" / "no close date" */
 export function closeCountdown(t: Transaction): string {
+  if(t.side==="gc")return "Setup pending";
   if (t.stage === "closed") return "closed";
   const d = daysToClose(t.closeDate);
   if (d === null) return "no close date";
@@ -52,3 +49,5 @@ export function closeCountdown(t: Transaction): string {
 export function nextStage(stage: TransactionStage): TransactionStage | undefined {
   return lifecycleNext(stage) ?? undefined;
 }
+
+export function transactionWorkflowLabel(transaction:Pick<Transaction,"side"|"stage">):string{return transaction.side==="gc"?"Setup pending":TRANSACTION_STAGE_LABELS[transaction.stage];}

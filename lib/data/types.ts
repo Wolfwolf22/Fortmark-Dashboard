@@ -3,6 +3,7 @@
  * Adapters in `lib/data/adapters/` return these shapes today from mock data;
  * the real MLS / Postgres integrations return the same shapes later.
  */
+import type { NextAction } from "../contacts/next-action.ts";
 
 // ---------------------------------------------------------------------------
 // Shared
@@ -80,6 +81,15 @@ export interface Listing {
   address: string;
   city: string;
   zip: string;
+  state?: string;
+  county?: string;
+  /** Published MLS amounts, never a forecast of a buyer's future bill. */
+  annualTaxAmount?: number;
+  taxYear?: number;
+  associationFee?: number;
+  associationFeeFrequency?: string;
+  mlsModifiedAt?: string;
+  financialsStatus?: "available" | "not_published" | "unavailable";
   /** Subdivision or area. Absent until the feed field is verified. */
   neighborhood?: string;
   status: ListingStatus;
@@ -236,14 +246,15 @@ export const TRANSACTION_STAGE_LABELS: Record<TransactionStage, string> = {
 };
 
 /** Which side FortMark represents. */
-export type TransactionSide = "listing" | "buyer" | "dual" | "landlord" | "tenant";
+export type TransactionSide = "listing" | "buyer" | "dual" | "landlord" | "tenant" | "gc";
 
 export type TransactionType =
   | "residential_sale"
   | "residential_lease"
   | "commercial_sale"
   | "commercial_lease"
-  | "land";
+  | "land"
+  | "general_contractor";
 
 /** A milestone is an entered deadline of one of these kinds. */
 export type MilestoneKey =
@@ -281,8 +292,13 @@ export type TransactionSource = "db" | "sample";
 
 export interface Transaction {
   id: string;
+  deletedAt?: string;
   /** MLS ListingKey when the deal is linked to a listing FortMark can see. */
   listingId?: string;
+  mlsNumber?: string;
+  listingDataset?: string;
+  listingLinkedAt?: string;
+  listPrice?: number;
   address: string;
   city: string;
   /** The primary client party's id; empty when none is recorded yet. */
@@ -298,8 +314,10 @@ export interface Transaction {
   commissionRate: number;
   /** Projected gross commission in dollars, from the entered terms. */
   projectedCommission: number;
-  /** ISO — contract execution date, or the record's creation when none. */
-  contractDate: string;
+  /** Entered contract execution date. Absent until it is recorded. */
+  contractDate?: string;
+  /** Revision for explicit transaction updates. */
+  updatedAt?: string;
   /** ISO — scheduled (or actual) closing. Absent until one is entered. */
   closeDate?: string;
   /** The responsible agent: a sample roster id, or a dashboard user id. */
@@ -313,6 +331,7 @@ export interface Transaction {
 }
 
 export interface TransactionFilters {
+  deleted?: boolean;
   stage?: TransactionStage[];
   side?: TransactionSide[];
   agentId?: string;
@@ -401,22 +420,25 @@ export const LEAD_SOURCE_LABELS: Record<LeadSource, string> = {
 /** Every source, in the order a picker lists them. */
 export const LEAD_SOURCES_ORDER = Object.keys(LEAD_SOURCE_LABELS) as LeadSource[];
 
-/** What the person needs, summarised from their open opportunities. */
+/** Active structured needs, or legacy open opportunities before needs exist. */
 export type LeadIntent = "buy" | "sell" | "both" | "lease" | "invest" | "other";
 
 export type LeadSourceOfRecord = "db" | "sample";
 
 export interface Lead {
   id: string;
+  /** An old contact URL resolved to this primary file. Never used for writes. */
+  requestedContactId?: string;
+  mergedIntoContactId?: string;
   name: string;
   email: string;
   phone: string;
   stage: LeadStage;
   source: LeadSource;
   intent: LeadIntent;
-  /** Dollars — the primary open opportunity's upper budget, when stated. */
+  /** Dollars — the latest active need's upper budget, or safe legacy fallback. */
   budget?: number;
-  /** The primary open opportunity's area, when stated. */
+  /** Distinct active areas, or open legacy areas before needs exist. */
   neighborhood?: string;
   /** A sample roster id, or a dashboard user id. */
   assignedAgentId: string;
@@ -429,6 +451,11 @@ export interface Lead {
    */
   ownedByViewer?: boolean;
   createdDate: string; // ISO
+  /** ISO row revision for conflict-safe edits. Present on stored contacts. */
+  updatedAt?: string;
+  /** Private context, included only when one authorized contact is opened. */
+  about?: string;
+  personalDetails?: { label: string; value: string }[];
   /** ISO — the latest activity, or creation when there is none. */
   lastContactDate: string;
   /**
@@ -437,6 +464,8 @@ export interface Lead {
    */
   lastTouchDate?: string;
   nextFollowUpDate?: string; // ISO
+  /** One deliberate next step. The legacy reminder mirrors its calendar day. */
+  nextAction?: NextAction | null;
   notes: string;
   /** Month and day only; a year is never stored. Null when not set. */
   birthday?: { month: number; day: number } | null;

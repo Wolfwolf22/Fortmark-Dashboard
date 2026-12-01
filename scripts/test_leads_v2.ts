@@ -17,6 +17,7 @@
  *
  * Run: npm run test:leads
  */
+import { createContactScenarios } from "./helpers/contact-scenario.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Actor } from "../lib/auth/actor.ts";
@@ -105,7 +106,7 @@ const render = (sqlObject: Parameters<PgDialect["sqlToQuery"]>[0]) => dialect.sq
 // --- Quick views ---------------------------------------------------------------------
 {
   check("quick views: All, My leads, Representation, Active clients, Due today, Overdue, No touch 14+", QUICK_VIEWS.map((v) => v.id).join() === "all,mine,representation,active_clients,due_today,overdue,no_touch_14");
-  check("quick views: Active clients is exactly the active_client stage and Representation its own", JSON.stringify((QUICK_VIEWS.find((v) => v.id === "active_clients")!.filters as ContactQuery).stage) === '["active_client"]' && JSON.stringify((QUICK_VIEWS.find((v) => v.id === "representation")!.filters as ContactQuery).stage) === '["representation"]');
+  check("quick views: Active client stage names its exact filter while Representation stays separate", QUICK_VIEWS.find((v) => v.id === "active_clients")!.label === "Active client stage" && JSON.stringify((QUICK_VIEWS.find((v) => v.id === "active_clients")!.filters as ContactQuery).stage) === '["active_client"]' && JSON.stringify((QUICK_VIEWS.find((v) => v.id === "representation")!.filters as ContactQuery).stage) === '["representation"]');
   check("quick views: My leads is the earlier stages only", (QUICK_VIEWS.find((v) => v.id === "mine")!.filters as ContactQuery).stage?.join() === "lead,contacted,qualified,appointment");
   check("there is no 'Unassigned' view: every contact has an owner", !QUICK_VIEWS.some((v) => /unassigned/i.test(v.id + v.label)));
   for (const v of QUICK_VIEWS) {
@@ -259,7 +260,7 @@ const noon = (day: string) => `${day}T12:00:00.000Z`;
   check("follow-up descending: none is still last", desc.slice(desc.findIndex((l) => !l.nextFollowUpDate)).every((l) => !l.nextFollowUpDate));
   const byName = applyQuery(set, { sort: "name", dir: "asc" }, NOW).items.map((l) => l.name.toLowerCase());
   check("name sorts alphabetically", byName.join() === [...byName].sort().join());
-  check("a page past the end is empty with the true total", (() => { const p = applyQuery(set, { page: 99, pageSize: 25 }, NOW); return p.items.length === 0 && p.total === 30; })());
+  check("a page past the end recovers to the last valid page", (() => { const p = applyQuery(set, { page: 99, pageSize: 25 }, NOW); return p.page === 2 && p.items.length === 5 && p.total === 30; })());
   check("an unpaged query returns every match", applyQuery(set, {}, NOW).items.length === 30);
   check("the default order is most recently touched first", (() => {
     const items = applyQuery(set, {}, NOW).items;
@@ -404,10 +405,13 @@ function world(row: Record<string, unknown> = contactRow(), extra: [unknown, Rec
   return tables;
 }
 const owners = (role: string, status = "active"): [unknown, Record<string, unknown>[]] => [dashboardUsers, [{ role, status }]];
-const edit = (actor: Actor, patch: Record<string, unknown>, opts: { failOn?: unknown; row?: Record<string, unknown> } = {}) => {
-  const tables = world(contactRow(opts.row));
-  const m = memory(tables, opts.failOn);
-  return editContact({ actor, db: m.db as never }, ID, patch as never, NOW).then((result) => ({ m, result, row: tables.get(contacts)![0] }));
+const editScenarios = await createContactScenarios([AGENT.userId, OTHER_AGENT.userId, BROKER.userId, ADMIN.userId, COORDINATOR.userId, OUTSIDER.userId]);
+const edit = async (actor: Actor, patch: Record<string, unknown>, opts: { failOn?: unknown; row?: Record<string, unknown> } = {}) => {
+  const row = contactRow(opts.row);
+  const r = await editScenarios.run(row, () => editContact({ actor, db: editScenarios.db }, ID, {
+    ...patch, expectedUpdatedAt: (row.updatedAt as Date).toISOString(),
+  } as never, NOW), opts.failOn);
+  return { ...r, row: r.m.row };
 };
 
 // --- The request shape ----------------------------------------------------------------
@@ -523,7 +527,7 @@ const edit = (actor: Actor, patch: Record<string, unknown>, opts: { failOn?: unk
     ],
   });
   const title = (id: string) => items.find((i) => i.id === id)?.title;
-  check("timeline: a call, an email, a text, a meeting, a showing and a note read as such", title("a2") === "Called client" && title("a6") === "Emailed client" && title("a8") === "Texted client" && title("a9") === "Met with client" && title("a7") === "Showing" && title("a5") === "Added note");
+  check("timeline: interactions and a quick contact mark read accurately", title("a2") === "Called client" && title("a6") === "Emailed client" && title("a8") === "Texted client" && title("a9") === "Met with client" && title("a7") === "Showing" && title("a5") === "Marked contacted" && items.find(i => i.id === "a5")?.type === "contacted");
   check("timeline: a stage change names the stage in words", title("a3") === "Stage changed to Qualified");
   check("timeline: a reassignment names the person", title("a4") === "Assigned to Nia New");
   check("timeline: creation is 'Contact added'", title("a1") === "Contact added");
@@ -587,7 +591,7 @@ const edit = (actor: Actor, patch: Record<string, unknown>, opts: { failOn?: unk
   check("routes: every mutation is no-store", [patch].every((t) => t.includes("NO_STORE")) && timeline.includes("NO_STORE") && summary.includes("NO_STORE"));
   check("routes: the timeline never returns raw audit rows", !timeline.includes("auditEvents") && !timeline.includes("safeMetadata"));
   check("service: list, edit and timeline go through visibleTo", ["listContactsPage", "editContact", "getTimeline"].every((fn) => { const body = src("lib/contacts/service.ts"); const i = body.indexOf(`export async function ${fn}`); return i >= 0 && /visibleTo|contactWhere/.test(body.slice(i, i + 900)); }));
-  check("service: edit commits through db.batch", (() => { const body = src("lib/contacts/service.ts"); const e = body.slice(body.indexOf("export async function editContact"), body.indexOf("export async function getTimeline")); return e.includes("ctx.db.batch("); })());
+  check("service: edit and audit share one conditional SQL statement", (() => { const body = src("lib/contacts/service.ts"); const e = body.slice(body.indexOf("export async function editContact"), body.indexOf("export async function getTimeline")); return e.includes("ctx.db.execute") && e.includes("with changed as (") && e.includes("audited as ("); })());
   check("sql: nothing user-typed is concatenated into SQL text", !/\$\{[^}]*\bq\b[^}]*\}\s*['"`]/.test(src("lib/contacts/list-sql.ts")) && !src("lib/contacts/list-sql.ts").includes("sql.raw"));
   // The screen.
   const strip = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
@@ -614,22 +618,26 @@ const edit = (actor: Actor, patch: Record<string, unknown>, opts: { failOn?: unk
   check("ui: nothing from the opportunity or AI domains", !/probability|forecast|pipeline value|lead score|scor(e|ing)|opportunit|recommend|summari[sz]e with/i.test(ui));
   check("ui: no raw ids on screen — an unnamed agent is 'Unnamed agent'", (table + drawer).includes("Unnamed agent") && !/assignedAgentId\}|\{lead\.assignedAgentId/.test(table + drawer));
   check("ui: a member is offered no write control", ["Edit contact", "Log touch", "Archive"].every((w) => drawer.split(w)[0].length > 0) && drawer.includes("abilities.canWrite") && !drawer.includes("canReassign") && drawer.includes("read-only access"));
-  check("ui: the drawer is sectioned and each section is named", ["lead-details-heading", "follow-up-heading", "log-touch-heading", "lead-representation-heading", "lead-transactions-heading"].every((id) => drawer.includes(id)) && timelineUi.includes("lead-activity-heading") && strip(src("components/leads/lead-notes.tsx")).includes("lead-notes-heading") && strip(src("components/leads/lead-needs.tsx")).includes("lead-needs-heading"));
+  check("ui: the drawer and real engagement file are sectioned and named", ["lead-details-heading", "follow-up-heading", "log-touch-heading", "lead-transactions-heading"].every((id) => drawer.includes(id)) && drawer.includes("<ContactEngagement") && strip(src("components/leads/contact-engagement.tsx")).includes('aria-label="Brokerage engagement PDF"') && timelineUi.includes("lead-activity-heading") && strip(src("components/leads/lead-notes.tsx")).includes("lead-notes-heading") && strip(src("components/leads/lead-needs.tsx")).includes("lead-needs-heading"));
   check("ui: the edit form labels every field and names refused fields", ["First name", "Last name", "Preferred name", "Company", "Email", "Phone", "Source"].every((l) => edit.includes(l)) && !edit.includes("lead-edit-notes") && edit.includes("aria-invalid") && edit.includes('role="alert"'));
-  check("ui: the edit form sends only what changed and cannot name an owner, stage or date", edit.includes("patch[key]") && !/stage|assignedAgent|nextFollowUp|lastContact|brokerage/i.test(edit));
+  check("ui: the edit form sends only dirty opening-snapshot fields and cannot name an owner, stage or date", edit.includes("contactEditorPatch(baseline, values)") && src("lib/contacts/editor.ts").includes("baseline.values[key].trim()") && !/stage|assignedAgent|nextFollowUp|lastContact|brokerage/i.test(edit));
   check("ui: archive asks first, and restore is available", drawer.includes("Archive this contact?") && drawer.includes("Restore to Lead"));
-  check("ui: the timeline loads with the drawer, not with the list", timelineUi.includes("getTimeline(leadId)") && !table.includes("getTimeline"));
+  check("ui: timeline and touch-only history load inside the drawer, not per list row", /useContactHistory\(leadId,\s*touchesOnly\?getTouchHistoryPage:getTimelinePage,\s*refreshKey\)/.test(timelineUi) && !table.includes("getTimeline") && timelineUi.includes('"lead-touch-history-heading"'));
   check("ui: the mobile list is one button per person with the actions in the drawer", table.includes("useMinWidth(768)") && table.includes('aria-label="Contacts"'));
   check("ui: the follow-up and touch controls kept their names", drawer.includes("Mark complete") && drawer.includes("Save follow-up") && drawer.includes("Log touch") && drawer.includes('aria-label="Contact stage"') && drawer.includes("A reminder only. It does not count as a touch."));
   check("ui: the shell's heading is the page's only h1", !/<h1/.test(ui));
 
   const adapter = strip(src("lib/data/adapters/leads.ts"));
   check("adapter: a read that got no answer is retried once; a write never is", adapter.includes("async function fetchOnce") && adapter.includes("if (!read) return send();") && adapter.includes("first.status !== 502 && first.status !== 504") && adapter.includes("init?.method === undefined || init.method === \"GET\""));
-  check("adapter: only the two name-search POSTs (contacts list, eligible contacts) are declared reads", (adapter.match(/read: true/g) ?? []).length === 2);
-  check("the only migrations after Leads V2 are Contacts V3's three additive ones", (() => { const j = JSON.parse(src("lib/db/migrations/meta/_journal.json")) as { entries: { tag: string }[] }; return j.entries.slice(11).map((e) => e.tag).join() === "0011_contact_notes,0012_contact_birthday,0013_contact_needs"; })());
+  check("adapter: only explicit search, preview and lookup POSTs are declared retryable reads", (() => {
+    const names = adapter.split("export async function ").slice(1).filter(section => /read:\s*true/.test(section)).map(section => section.match(/^(\w+)/)?.[1]).sort();
+    return names.join() === ["getContactMergeReview", "getEligibleContacts", "getLeadsPage", "previewContactImport", "lookupContactProperty", "lookupPropertyListProperty"].sort().join() && (adapter.match(/read:\s*true/g) ?? []).length === 6;
+  })());
+  check("later migrations retain ordered contact, calendar and transaction history additions", (() => { const j = JSON.parse(src("lib/db/migrations/meta/_journal.json")) as { entries: { tag: string }[] }; return j.entries.slice(11).map((e) => e.tag).join() === "0011_contact_notes,0012_contact_birthday,0013_contact_needs,0014_personal_workspaces,0015_contact_create_requests,0016_contact_details_and_need_other,0017_contact_next_action,0018_contact_import_merge,0019_contact_properties,0020_property_lists,0021_property_research_transfer,0022_showings,0023_saved_showing_tours,0024_transaction_workspace,0025_transaction_checklists,0026_transaction_files_and_vendors,0027_transaction_vendor_details,0028_transaction_mls_and_tours,0029_gc_transactions,0030_personal_calendar_labels,0031_contact_engagement_lifecycle,0032_transaction_workflow_controls,0033_property_list_sharing,0034_listing_checklist_templates,0035_transaction_closing_review,0036_buyer_checklist_templates,0037_transaction_document_center,0038_checklist_document_center"; })());
 }
 
 console.log(`\n${passed}/${passed + failures.length} Leads V2 checks passed`);
+await editScenarios.pg.close();
 if (failures.length) {
   console.log(`${failures.length} failed:\n  ${failures.join("\n  ")}`);
   process.exit(1);

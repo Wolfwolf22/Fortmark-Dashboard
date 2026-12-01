@@ -22,7 +22,7 @@
  */
 import type { Lead } from "../data/types.ts";
 import { businessDayKey, businessDayStart, startOfNextBusinessDay } from "../metrics/business-day.ts";
-import { followUpStatus } from "./follow-up.ts";
+import { effectiveFollowUpStatus } from "./follow-up.ts";
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
@@ -31,6 +31,7 @@ import {
   type SortKey,
 } from "./filters.ts";
 import { ALL_CONTACT_STAGES, OPEN_PIPELINE_STAGES } from "./stages.ts";
+import { contactPageWithinRange } from "./workspace.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -68,6 +69,7 @@ const OPEN = OPEN_PIPELINE_STAGES as readonly string[];
 
 /** Whether one lead satisfies every filter in the query. `viewerId` resolves `mine`. */
 export function leadMatches(lead: Lead, query: ContactQuery, now: Date, viewerId?: string): boolean {
+  if (lead.mergedIntoContactId) return false;
   const w = queryWindows(now);
   if (query.stage?.length && !query.stage.includes(lead.stage)) return false;
   if (query.source?.length && !query.source.includes(lead.source)) return false;
@@ -77,7 +79,7 @@ export function leadMatches(lead: Lead, query: ContactQuery, now: Date, viewerId
   if (query.active && !OPEN.includes(lead.stage)) return false;
 
   if (query.followUp) {
-    const state = followUpStatus(lead.nextFollowUpDate, now).state;
+    const state = effectiveFollowUpStatus(lead, now).state;
     const want = query.followUp === "upcoming" ? "future" : query.followUp;
     if (state !== want) return false;
   }
@@ -124,7 +126,7 @@ function keyOf(lead: Lead, sort: SortKey): string | number | null {
     case "lastTouch":
       return touchReference(lead).getTime();
     case "followUp":
-      return lead.nextFollowUpDate ? new Date(lead.nextFollowUpDate).getTime() : null;
+      return lead.nextAction?.dueAt ? new Date(lead.nextAction.dueAt).getTime() : lead.nextFollowUpDate ? new Date(lead.nextFollowUpDate).getTime() : null;
     case "created":
       return new Date(lead.createdDate).getTime();
   }
@@ -162,7 +164,7 @@ export function applyQuery(leads: readonly Lead[], query: ContactQuery, now: Dat
   const paged = query.page !== undefined || query.pageSize !== undefined;
   if (!paged) return { items: matched, total: matched.length, page: 1, pageSize: matched.length };
   const pageSize = Math.min(query.pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
-  const page = query.page ?? 1;
+  const page = contactPageWithinRange(query.page ?? 1, matched.length, pageSize);
   return { items: matched.slice((page - 1) * pageSize, page * pageSize), total: matched.length, page, pageSize };
 }
 

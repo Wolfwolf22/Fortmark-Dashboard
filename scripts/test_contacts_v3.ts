@@ -19,6 +19,9 @@
  * specs. This file does not pretend to.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { createLocalContactDb } from "./helpers/contact-test-db.ts";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Actor } from "../lib/auth/actor.ts";
 import { birthdayChangeState, birthdaySchema, daysInMonth, formatBirthday, isValidBirthday } from "../lib/contacts/birthday.ts";
@@ -44,7 +47,7 @@ import { listEligibleContacts } from "../lib/contacts/eligible.ts";
 import { changeStage, listAgents } from "../lib/contacts/service.ts";
 import { createTransaction } from "../lib/transactions/service.ts";
 import { createTransactionSchema } from "../lib/transactions/domain.ts";
-import { RELEASE_1_AUDIT_EVENTS, auditEvents, contactActivities, contactNeeds, contactNotes, contacts, professionalProfiles } from "../lib/db/schema.ts";
+import { RELEASE_1_AUDIT_EVENTS, auditEvents, dashboardUsers, contactEngagementFiles, contactActivities, contactNeeds, contactNotes, contacts, professionalProfiles } from "../lib/db/schema.ts";
 
 let passed = 0;
 const failures: string[] = [];
@@ -55,7 +58,7 @@ function check(name: string, condition: boolean): void {
     console.log(`FAIL  ${name}`);
   }
 }
-const src = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const src = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const strip = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
 // ===================================================================================
@@ -126,9 +129,9 @@ const strip = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:]
   check("a full need is accepted", valid.success);
   check("a need needs only a kind", createNeedSchema.safeParse({ kind: "sell" }).success);
   check("a need without a kind is refused", !createNeedSchema.safeParse({ areas: ["Miami"] }).success);
-  check("kinds are exactly buy, sell, rent, lease, other", (["buy", "sell", "rent", "lease", "other"] as const).every((k) => createNeedSchema.safeParse({ kind: k }).success) && !createNeedSchema.safeParse({ kind: "opportunity" }).success && !createNeedSchema.safeParse({ kind: "landlord" }).success);
+  check("kinds are exactly buy, sell, rent, lease, other (described)", (["buy", "sell", "rent", "lease", "other"] as const).every((k) => createNeedSchema.safeParse({ kind: k, ...(k === "other" ? { kindOther: "Relocation advice" } : {}) }).success) && !createNeedSchema.safeParse({ kind: "opportunity" }).success && !createNeedSchema.safeParse({ kind: "landlord" }).success);
   check("statuses are exactly active, paused, fulfilled, archived", (["active", "paused", "fulfilled", "archived"] as const).every((s) => updateNeedSchema.safeParse({ status: s }).success) && !updateNeedSchema.safeParse({ status: "won" }).success && !updateNeedSchema.safeParse({ status: "deleted" }).success);
-  check("financing is exactly cash, conventional, fha, va, other, unknown (or none)", (["cash", "conventional", "fha", "va", "other", "unknown"] as const).every((f) => createNeedSchema.safeParse({ kind: "buy", financing: f }).success) && createNeedSchema.safeParse({ kind: "buy", financing: null }).success && !createNeedSchema.safeParse({ kind: "buy", financing: "barter" }).success);
+  check("financing is exactly cash, conventional, fha, va, other (described), unknown (or none)", (["cash", "conventional", "fha", "va", "other", "unknown"] as const).every((f) => createNeedSchema.safeParse({ kind: "buy", financing: f, ...(f === "other" ? { financingOther: "Seller financing" } : {}) }).success) && createNeedSchema.safeParse({ kind: "buy", financing: null }).success && !createNeedSchema.safeParse({ kind: "buy", financing: "barter" }).success);
   check("an unknown key is refused — no Bridge field, no id, no owner", !createNeedSchema.safeParse({ kind: "buy", ListPrice: 1 }).success && !createNeedSchema.safeParse({ kind: "buy", contactId: "x" }).success && !updateNeedSchema.safeParse({ id: "x", status: "paused" }).success);
   check("money is integer cents, non-negative", !createNeedSchema.safeParse({ kind: "buy", priceMinCents: -1 }).success && !createNeedSchema.safeParse({ kind: "buy", priceMinCents: 1.5 }).success && createNeedSchema.safeParse({ kind: "buy", priceMinCents: 0 }).success);
   check("a maximum below the minimum is refused, equal is accepted", !createNeedSchema.safeParse({ kind: "buy", priceMinCents: 500, priceMaxCents: 100 }).success && createNeedSchema.safeParse({ kind: "buy", priceMinCents: 100, priceMaxCents: 100 }).success);
@@ -275,7 +278,8 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
   check("notes: authorship is the actor and the time is the server's", stored.authorUserId === AGENT.userId && (stored.createdAt as Date).toISOString() === NOW.toISOString() && stored.deletedAt === undefined);
   const audit = audits(m)[0];
   check("notes: the audit records the contact, the note and the action only", audit.eventType === "contact_note_created" && Object.keys(audit.safeMetadata).sort().join() === "action,contactId,noteId" && audit.safeMetadata.action === "create" && audit.safeMetadata.contactId === CID);
-  check("notes: NOT ONE WORD of the note is in the audit row", !JSON.stringify(audit).match(/Sensitive|mother|412|flexible|seller/i));
+  // Match numeric fixture values as tokens, not accidental UUID substrings.
+  check("notes: NOT ONE WORD of the note is in the audit row", !JSON.stringify(audit).match(/Sensitive|mother|\b412\b|flexible|seller/i));
   check("notes: a note is not a touch — nothing on the contact or its activity history is written", count(m, contacts) === 0 && count(m, contactActivities) === 0);
 
   const res: Record<string, Awaited<ReturnType<typeof addNote>>> = {};
@@ -362,7 +366,7 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
 
 // --- Needs --------------------------------------------------------------------------------------
 {
-  const NEED_TEXT = /Brickell|Balcony|quiet building|500000|900000|Fort Lauderdale|Victoria|Pool|412|Near a good school/;
+  const NEED_TEXT = /Brickell|Balcony|quiet building|\b(?:500000|900000|412)\b|Fort Lauderdale|Victoria|Pool|Near a good school/;
   const t = world();
   const { m, ctx } = ctxFor(AGENT, t);
   const created = await createNeed(ctx, CID, { kind: "buy", areas: ["Fort Lauderdale"], priceMinCents: 50_000_000, priceMaxCents: 90_000_000, mustHaves: ["Pool"], additionalRequirements: "Near a good school", minBaths: 2.5 }, NOW);
@@ -456,31 +460,36 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
 
 // --- Contacts: creating and the stage warning ----------------------------------------------------
 {
-  check("the stages the engagement notice gates are exactly representation and active_client", ENGAGEMENT_STAGES.join() === "representation,active_client");
+  check("the stages the engagement notice gates are representation, active_client and under_contract", ENGAGEMENT_STAGES.join() === "representation,active_client,under_contract");
   for (const from of ALL_CONTACT_STAGES) for (const to of ALL_CONTACT_STAGES) {
-    const expect = from !== to && (to === "representation" || to === "active_client");
+    const expect = from !== to && (to === "representation" || to === "active_client" || to === "under_contract");
     if (requiresEngagementNotice(from, to) !== expect) check(`notice rule: ${from} → ${to}`, false);
   }
   check("notice rule: qualified → representation and qualified → active_client warn", requiresEngagementNotice("qualified", "representation") && requiresEngagementNotice("qualified", "active_client"));
   check("notice rule: representation → active_client warns too; leaving them does not; a same-stage move is nothing", requiresEngagementNotice("representation", "active_client") && !requiresEngagementNotice("representation", "closed") && !requiresEngagementNotice("active_client", "past_client") && !requiresEngagementNotice("lead", "contacted") && !requiresEngagementNotice("representation", "representation"));
 
-  const stage = async (to: "representation" | "contacted", ack?: boolean, from = "qualified") => {
-    const t = world([], contactRow({ stage: from }));
-    const w = ctxFor(AGENT, t);
-    const r = await changeStage(w.ctx, CID, to as never, NOW, { engagementAcknowledged: ack });
-    return { r, m: w.m };
-  };
-  const acked = await stage("representation", true);
-  const unacked = await stage("representation");
-  const plain = await stage("contacted");
-  const metaOf = (x: { m: ReturnType<typeof memory> }) => audits(x.m)[0]?.safeMetadata ?? {};
-  check("stage: a confirmed move records engagementAcknowledged: true", acked.r.ok && metaOf(acked).engagementAcknowledged === true);
-  check("stage: an unconfirmed move (an API caller, an assistant) records false — never a claim it was confirmed", unacked.r.ok && metaOf(unacked).engagementAcknowledged === false);
-  check("stage: the record never says an engagement was attached or verified", !JSON.stringify([metaOf(acked), metaOf(unacked)]).match(/attached|verified|document|engagementAttached/i));
-  check("stage: a move that is not gated carries no acknowledgement field at all", plain.r.ok && !("engagementAcknowledged" in metaOf(plain)));
-  const activity = acked.m.applied.find((w) => w.table === contactActivities)!.values.safeMetadata as Record<string, unknown>;
-  check("stage: the history line carries the same flag", activity.engagementAcknowledged === true && activity.to === "representation");
-  check("stage: an existing Representation contact is not forced backwards or blocked from anything", (await stage("contacted", undefined, "representation")).r.ok);
+  // Stage guards now include actor locks and real PDF metadata: exercise PostgreSQL, not the old recording double.
+  const isolated = await createLocalContactDb();
+  try {
+    await isolated.db.insert(dashboardUsers).values({id:AGENT.userId,clerkUserId:"v3-stage-owner",primaryEmail:"v3@example.test",role:"agent",status:"active"});
+    const stage = async (to: "representation" | "contacted", ack?: boolean, from = "qualified", withPdf = true) => {
+      const id=randomUUID();
+      await isolated.db.insert(contacts).values({id,assignedAgentUserId:AGENT.userId,brokerageKey:"fortmark",firstName:"Stage fixture",stage:from as never,updatedAt:NOW});
+      if(withPdf)await isolated.db.insert(contactEngagementFiles).values({contactId:id,storagePath:`contact-engagements/${id}/${randomUUID()}.pdf`,filename:"broker-engagement.pdf",contentType:"application/pdf",sizeBytes:100,sha256:"f".repeat(64),uploadedByUserId:AGENT.userId});
+      const r=await changeStage({db:isolated.db,actor:AGENT},id,to,NOW,{engagementAcknowledged:ack});
+      const events=(await isolated.db.select().from(contactActivities).where(eq(contactActivities.contactId,id)));
+      const audit=(await isolated.db.select().from(auditEvents)).filter(row=>row.safeMetadata?.contactId===id);
+      return {r,events,audit};
+    };
+    const acked=await stage("representation",true),unacked=await stage("representation"),missing=await stage("representation",true,"qualified",false),plain=await stage("contacted");
+    check("stage: confirmed PDF-backed entry records acknowledgement",acked.r.ok&&acked.audit[0]?.safeMetadata?.engagementAcknowledged===true);
+    check("stage: an unchecked acknowledgement cannot enter representation",!unacked.r.ok&&unacked.r.reason==="engagement_acknowledgement_required"&&unacked.events.length===0);
+    check("stage: acknowledgement without a PDF cannot enter representation",!missing.r.ok&&missing.r.reason==="engagement_required"&&missing.events.length===0);
+    check("stage: audit records an attachment identity without claiming content verification",Boolean(acked.audit[0]?.safeMetadata?.engagementId)&&!JSON.stringify(acked.audit).includes("engagementVerified"));
+    check("stage: ungated move carries no engagement acknowledgement",plain.r.ok&&!('engagementAcknowledged' in (plain.audit[0]?.safeMetadata??{})));
+    check("stage: activity and audit agree on the confirmed move",acked.events[0]?.safeMetadata?.engagementAcknowledged===true&&acked.events[0]?.safeMetadata?.to==="representation");
+    check("stage: legacy represented contact may leave without an invented PDF",(await stage("contacted",undefined,"representation",false)).r.ok);
+  } finally {await isolated.pg.close();}
   check("stage: the request schema accepts the flag as a boolean only", src("lib/contacts/domain.ts").includes("engagementAcknowledged: z.boolean().optional()"));
   check("stage: the route passes the flag through", src("app/api/contacts/[id]/stage/route.ts").includes("engagementAcknowledged: parsed.data.engagementAcknowledged"));
 }
@@ -525,7 +534,7 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
     return { sql: parts[0].sql, params: parts[0].params, limit: m.limits[0] };
   };
   const agentQ = await sqlFor(AGENT, "Ann");
-  check("selector: Representation only", agentQ.sql.includes('"stage" = $') && agentQ.params.includes("representation"));
+  check("selector: represented stages require an actual current engagement PDF", ["representation","active_client","under_contract"].every(stage=>agentQ.params.includes(stage)) && agentQ.sql.includes("contact_engagement_files"));
   check("selector: a regular user is limited to their own book in SQL", agentQ.sql.includes('"assigned_agent_user_id"') && agentQ.params.includes(AGENT.userId));
   check("selector: the brokerage boundary is in the query", /"brokerage_key" = \$\d+/.test(agentQ.sql) && agentQ.params.includes("fortmark"));
   check("selector: an admin is not narrowed to a book", !(await sqlFor(ADMIN)).sql.includes('"assigned_agent_user_id"'));
@@ -543,11 +552,13 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
 
   // Revalidation on create — the early refusals write nothing.
   const dealBase = { transactionType: "residential_sale", side: "buyer", addressLine1: "1 Test St", city: "Miami" } as never;
+  const createDb=await createLocalContactDb();
+  for(const actor of [AGENT,ADMIN,BROKER,COORD,OTHER,OUTSIDER])await createDb.db.insert(dashboardUsers).values({id:actor.userId,clerkUserId:`v3-create-${actor.userId}`,primaryEmail:`${actor.userId}@example.test`,role:actor.role,status:"active"});
   const attempt = async (actor: Actor, contactOver: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => {
-    const t = new Map<unknown, Record<string, unknown>[]>(contactOver ? [[contacts, [contactRow({ stage: "representation", ...contactOver })]]] : [[contacts, []]]);
-    const w = ctxFor(actor, t);
-    const r = await createTransaction(w.ctx, { ...(dealBase as object), contactId: CID, ...extra } as never, NOW);
-    return { r, n: w.m.applied.length };
+    await createDb.db.delete(contacts);
+    if(contactOver)await createDb.db.insert(contacts).values({id:CID,assignedAgentUserId:AGENT.userId,firstName:"Create fixture",stage:"representation",brokerageKey:"fortmark",...contactOver} as never);
+    const r=await createTransaction({actor,db:createDb.db},{...(dealBase as object),contactId:CID,...extra} as never,NOW);
+    return {r,n:(await createDb.db.select({id:auditEvents.id}).from(auditEvents)).length};
   };
   const stranger = await attempt(OTHER, {});
   check("create: a colleague's contact id is refused, and it reads exactly like an unknown id", !stranger.r.ok && stranger.r.reason === "invalid_contact" && stranger.n === 0);
@@ -567,12 +578,13 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
   check("create: a broker's own contact cannot be put on another agent's deal", !brokerNamesAgent.r.ok && brokerNamesAgent.r.reason === "invalid_contact" && brokerNamesAgent.n === 0);
   check("create: the request may carry a contact id and nothing more about the client", createTransactionSchema.safeParse({ ...(dealBase as object), contactId: CID }).success && !createTransactionSchema.safeParse({ ...(dealBase as object), contactId: "not-a-uuid" }).success);
 
+  await createDb.pg.close();
   const svc = strip(src("lib/transactions/service.ts"));
   check("create: the contact is loaded and stage-checked BEFORE the deal is inserted", svc.indexOf("loadContact(ctx, input.contactId)") > 0 && svc.indexOf("loadContact(ctx, input.contactId)") < svc.indexOf(".insert(transactions)") && svc.indexOf("ELIGIBLE_STAGE") < svc.indexOf(".insert(transactions)"));
   check("create: the client party is built from the STORED contact — name, email, phone", svc.includes("contactDisplayName(contact.row)") && svc.includes("email: contact.row.email") && svc.includes("phone: contact.row.phoneE164"));
   check("create: the party carries contact_id and is the primary client", svc.includes("contactId: contact.row.id") && svc.includes("isPrimary: true") && svc.includes("contactId: p.contactId"));
   check("create: a client-role party in the request is dropped, not duplicated", svc.includes("p.role !== clientRole"));
-  check("create: the link is audited by ids only", /eventType: "contact_transaction_linked"[\s\S]{0,200}safeMetadata: \{ contactId: contact\.row\.id, transactionId: row\.id, mechanism: "create" \}/.test(svc));
+  check("create: the link is audited by ids only", /eventType: "contact_transaction_linked"[\s\S]{0,200}safeMetadata: \{ contactId: contact\.row\.id, transactionId: (?:row\.id|id), mechanism: "create" \}/.test(svc));
   check("create: no second relationship table — the existing transaction_parties.contact_id is used", !/contact_transactions|contactTransactions|transaction_contacts/i.test(src("lib/db/schema.ts")) && src("lib/db/schema.ts").includes('contactId: uuid("contact_id").references((): AnyPgColumn => contacts.id, { onDelete: "set null" })'));
   check("create: no unique constraint on (transaction, contact) — deferred", !/uniqueIndex\("transaction_parties_transaction_contact/.test(src("lib/db/schema.ts")) && !readMigrations().match(/UNIQUE INDEX "transaction_parties/i));
   check("create: legacy deals keep rendering — a party with no contact is still valid", src("lib/db/schema.ts").includes('contactId: uuid("contact_id").references') && !/contactId:[^\n]*notNull/.test(src("lib/db/schema.ts").slice(src("lib/db/schema.ts").indexOf("export const transactionParties"), src("lib/db/schema.ts").indexOf("export const transactionDeadlines"))));
@@ -612,7 +624,7 @@ function readMigrations(): string {
   const search = strip(src("lib/contacts/search.ts")) + strip(src("lib/search/service.ts"));
   check("privacy: notes, needs and birthdays are not in global search or ⌘K", !/contactNotes|contactNeeds|birthday/i.test(search));
   const listSql = strip(src("lib/contacts/list-sql.ts"));
-  check("privacy: the list filter and text search never touch notes, needs or birthday", !/contactNotes|contactNeeds|birthday/i.test(listSql));
+  check("privacy: list search may read scoped need intent/areas, never notes, birthdays or detailed requirements", listSql.includes("contactNeeds") && !/contactNotes|birthday|mustHaves|additionalRequirements|financing|\.avoid/i.test(listSql));
   const lead = strip(src("lib/contacts/domain.ts"));
   check("privacy: the list payload carries a birthday only as month/day on the row, never notes or needs", !/contactNotes|contactNeeds/.test(lead));
   const audit = strip(src("lib/contacts/notes-service.ts")) + strip(src("lib/contacts/needs-service.ts"));
@@ -625,27 +637,30 @@ function readMigrations(): string {
   check("ui notes: a composer that is always there for anyone who can write, with a Save note button", notesUi.includes('aria-label="Add a note"') && notesUi.includes("Save note") && notesUi.includes("canWrite &&"));
   check("ui notes: each note shows author and the Eastern timestamp", notesUi.includes("formatNoteStamp(note.createdAt)") && notesUi.includes('data-testid="note-author"') && notesUi.includes("<time"));
   check("ui notes: delete asks first, with the specified words", notesUi.includes("Delete note?") && notesUi.includes("This will remove the note from the contact&apos;s record.") && notesUi.includes("Cancel"));
-  check("ui notes: a legacy note is shown once, read-only, with no timestamp", notesUi.includes("Legacy note") && !/legacyNote[^\n]*formatNoteStamp/.test(notesUi));
+  check("ui notes: old free-form data is retained outside the contact note interface", !notesUi.includes("Legacy note") && !notesUi.includes("legacyNote") && src("lib/contacts/domain.ts").includes("notes: row.notes"));
   check("ui notes: refusals move focus back to the composer", notesUi.includes("composer.current?.focus()"));
   const drawer = strip(src("components/leads/lead-drawer.tsx"));
   check("ui drawer: notes are in the drawer itself, not behind Edit contact", drawer.includes("<LeadNotes") && !strip(src("components/leads/lead-edit-form.tsx")).includes("notes"));
-  check("ui drawer: the hierarchy — details, needs, notes, activity, representation, transactions", (() => { const at = ["lead-details-heading", "<LeadNeeds", "<LeadNotes", "<LeadTimeline", "lead-representation-heading", "lead-transactions-heading"].map((n) => drawer.indexOf(n)); return at.every((v, i) => v > 0 && (i === 0 || v > at[i - 1])); })());
+  check("ui drawer: details, needs, notes, activity, engagement and transactions retain a clear hierarchy", (() => { const at = ["lead-details-heading", "<LeadNeeds", "<LeadNotes", "<LeadTimeline", "<ContactEngagement", "lead-transactions-heading"].map((n) => drawer.indexOf(n)); return at.every((v, i) => v > 0 && (i === 0 || v > at[i - 1])); })());
   check("ui drawer: the four quick actions", ["Log touch", "Follow-up", "Change stage", "Edit contact"].every((l) => drawer.includes(`"${l}"`) || drawer.includes(`>${l}<`) || drawer.includes(`, "${l}"`)));
   check("ui drawer: quick actions announce and control their panel", drawer.includes("aria-expanded={panel === id}") && drawer.includes("aria-controls={`lead-panel-${id}`}"));
-  check("ui drawer: an admin's view of a colleague's contact names the owner, read-only", drawer.includes("lead.ownedByViewer === false") && drawer.includes("Owner:") && !/Reassign|reassign|assignee/i.test(drawer));
+  check("ui drawer: an admin's view of a colleague's contact names the owner, read-only", (() => {
+    const owner = drawer.match(/<p[^>]*data-testid="lead-owner"[\s\S]*?<\/p>/)?.[0] ?? "";
+    return drawer.includes("lead.ownedByViewer === false") && owner.includes("Owner:") && !/<(?:Select|Input|Button)|onChange|onClick/.test(owner);
+  })());
   check("ui drawer: no reassign control, picker or modal anywhere in the leads components", !/reassign/i.test(["lead-drawer", "lead-edit-form", "leads-table", "leads-filters", "lead-shared", "lead-timeline"].map((f) => strip(src(`components/leads/${f}.tsx`.replace("lead-shared.tsx", "lead-shared.ts")))).join("\n")));
-  check("ui drawer: 'Create transaction' only at Representation, only for someone who can write, opens the existing dialog with this contact", /lead\.stage === "representation" && abilities\.canWrite && !sample/.test(drawer) && drawer.includes('setQuickCreate("transaction", { id: lead.id, name: lead.name })') && drawer.includes("Create transaction"));
-  check("ui drawer: nothing is auto-created from a stage move", !/setQuickCreate\("transaction"[^;]*updateLeadStage|updateLeadStage[^;]*setQuickCreate\("transaction"/.test(drawer));
+  check("ui drawer: represented stages offer the existing contact-linked wizard only with write access and a current PDF", /engaged && abilities\.canWrite && !sample/.test(drawer) && drawer.includes('disabled={!engagement?.file}') && /setQuickCreate\("transaction",\s*\{\s*id:\s*lead.id,\s*name:\s*lead.name\s*\}\)/.test(drawer) && ['representation','active_client','under_contract'].every(stage=>drawer.includes(`lead?.stage${stage==='under_contract'?'===':' === '}"${stage}"`)));
+  check("ui drawer: acknowledged stage success opens a wizard without directly creating a transaction", drawer.includes('if (ok){setNotice(') && drawer.includes('setQuickCreate("transaction",{id:lead.id,name:lead.name})') && !/\bcreateTransaction\(/.test(drawer));
   check("ui drawer: Transactions only when there are some; each opens the transaction", drawer.includes("linkedDeals.length > 0") && drawer.includes("/transactions?open="));
   check("ui drawer: the engagement notice gates a move into a formal stage, and Cancel changes nothing", drawer.includes("requiresEngagementNotice(lead.stage, stage)") && drawer.includes("setPendingStage(stage);") && drawer.includes("onCancel={() => setPendingStage(null)}") && drawer.includes("engagementAcknowledged: true") && drawer.includes('returnFocusTo="lead-stage-select"'));
   check("ui drawer: opening an existing Representation contact shows no modal — the notice is only ever set by a stage change", (drawer.match(/setPendingStage\(/g) ?? []).length === 4 && !/useEffect[^;]*setPendingStage/.test(drawer));
   const notice = strip(src("components/leads/engagement-notice.tsx"));
   check("ui notice: the specified title and words, Cancel and Continue", notice.includes("Brokerage engagement") && notice.includes("confirm that an active brokerage engagement is in") && notice.includes("An executed engagement should be attached to the contact record.") && notice.includes("Cancel") && notice.includes("Continue"));
-  check("ui notice: it never claims a document is verified, attached or sufficient", !/verified|is attached|legally sufficient|has been attached/i.test(notice) && notice.includes("does not yet store or check engagement documents"));
+  check("ui notice: an actual PDF and explicit acknowledgement are required without claiming contents are verified", notice.includes('ENGAGEMENT_WARNING') && notice.includes('disabled={busy||!engagementReady||!acknowledged}') && src('lib/contacts/engagement.ts').includes('does not verify its contents, signatures, legal sufficiency, or whether it is the correct agreement'));
   const timelineUi = strip(src("components/leads/lead-timeline.tsx"));
   check("ui activity: collapsed to the latest five by default", timelineUi.includes("const COLLAPSED = 5") && timelineUi.includes("data.slice(0, COLLAPSED)"));
-  check("ui activity: an accessible disclosure — aria-expanded, aria-controls, a real button", timelineUi.includes("aria-expanded={all}") && timelineUi.includes('aria-controls="lead-activity-list"') && timelineUi.includes("<button") && timelineUi.includes('type="button"') && timelineUi.includes('id="lead-activity-list"'));
-  check("ui activity: expanding shows what is already loaded — it does not fetch again", (timelineUi.match(/getTimeline\(/g) ?? []).length === 1 && timelineUi.includes("Show all activity") && timelineUi.includes("Show fewer"));
+  check("ui activity: disclosure controls its own distinct Activity or touch-history list", timelineUi.includes("aria-expanded={all}") && timelineUi.includes('aria-controls={listId}') && timelineUi.includes("<button") && timelineUi.includes('type="button"') && timelineUi.includes('id={listId}') && timelineUi.includes('touchesOnly?"lead-touch-history-list":"lead-activity-list"'));
+  check("ui activity: local expansion and explicit older-history loading are separate", timelineUi.includes("onClick={() => setAll((v) => !v)}") && timelineUi.includes("Show all activity") && timelineUi.includes("Show fewer") && timelineUi.includes("Load older activity") && timelineUi.includes("onClick={() => void loadOlder()}"));
   check("ui activity: every contact opens collapsed", timelineUi.includes("setAll(false)") && timelineUi.includes("forLead !== leadId"));
 
   const bday = strip(src("components/leads/lead-birthday.tsx"));
@@ -673,20 +688,22 @@ function readMigrations(): string {
   const dialog = strip(src("components/layout/quick-create-dialog.tsx"));
   check("ui dialog: price, address, close date, commission and MLS are never pre-filled from a contact", !/defaultValue=\{[^}]*(fromContact|contact)/.test(dialog) && !/name="price"[^>]*defaultValue|name="address"[^>]*defaultValue/.test(dialog));
   check("ui dialog: quick contact create asks for name, email, phone, source, birthday — and not intent", ["birthdayMonth", "birthdayDay", 'name="name"', 'name="email"', 'name="phone"', 'name="source"'].every((n) => dialog.includes(n)) && !dialog.includes('name="intent"') && !/Needs?\b.*required/.test(dialog));
-  check("ui dialog: after a contact is saved it opens on the new person", dialog.includes("goto = `/contacts?open=${encodeURIComponent(created.id)}`"));
-  check("ui dialog: a half-picked or impossible birthday is caught before sending", dialog.includes("isValidBirthday(month, day)") && dialog.includes("BirthdayInputError"));
+  const contactSubmit = dialog.slice(dialog.indexOf('} else if (kind === "lead") {'), dialog.indexOf('} else if (kind === "event")'));
+  check("ui dialog: after the frozen contact request is saved it opens on the acknowledged new person", /const\s+created\s*=\s*await\s+createLead\(attempt\.input\)/.test(contactSubmit) && /goto\s*=\s*`\/contacts\?open=\$\{encodeURIComponent\(created\.id\)\}`/.test(contactSubmit) && /contactRequest\.current\s*=\s*null/.test(contactSubmit) && /setContactUncertain\(false\)/.test(contactSubmit) && dialog.includes("router.push(goto)"));
+  const birthdayGuard = /if\s*\(\(month\s*\|\|\s*day\)\s*&&\s*!isValidBirthday\(month,\s*day\)\)\s*throw\s+new\s+BirthdayInputError\(\)/.exec(contactSubmit);
+  check("ui dialog: a new half-picked or impossible birthday is caught before capturing or sending the request", Boolean(birthdayGuard) && birthdayGuard!.index < contactSubmit.indexOf("contactCreateAttempt(") && contactSubmit.indexOf("contactCreateAttempt(") < contactSubmit.indexOf("createLead(attempt.input)") && /if\s*\(contactUncertain\s*&&\s*contactRequest\.current\)\s*input\s*=\s*contactRequest\.current\.input/.test(contactSubmit));
 
   // No M4, no M5.
   const journal = JSON.parse(src("lib/db/migrations/meta/_journal.json")) as { entries: { tag: string }[] };
-  check("migrations: exactly M1–M3 were added — no engagement table, no unique link index", journal.entries.slice(11).map((e) => e.tag).join() === "0011_contact_notes,0012_contact_birthday,0013_contact_needs" && !/engagement/i.test(readMigrations()) && !/CREATE UNIQUE INDEX/i.test(readMigrations()));
+  check("migrations: contact migrations remain additive and never make client identifiers unique", journal.entries.slice(11,31).map((e) => e.tag).join() === "0011_contact_notes,0012_contact_birthday,0013_contact_needs,0014_personal_workspaces,0015_contact_create_requests,0016_contact_details_and_need_other,0017_contact_next_action,0018_contact_import_merge,0019_contact_properties,0020_property_lists,0021_property_research_transfer,0022_showings,0023_saved_showing_tours,0024_transaction_workspace,0025_transaction_checklists,0026_transaction_files_and_vendors,0027_transaction_vendor_details,0028_transaction_mls_and_tours,0029_gc_transactions,0030_personal_calendar_labels" && !/engagement/i.test(readMigrations()) && !/CREATE\s+UNIQUE\s+INDEX[^;]*\bON\s+"?contacts"?\s*\(/i.test(readMigrations()));
   check("migrations: additive only — nothing dropped or altered destructively", !/DROP\s+(TABLE|COLUMN|TYPE)/i.test(readMigrations()) && !/ALTER TABLE "[a-z_]+" (DROP|ALTER COLUMN)/i.test(readMigrations()) && !/ALTER TYPE/i.test(readMigrations()));
   check("migrations: the contact stage enum is untouched", !/contact_stage/.test(readMigrations()));
   check("migrations: nothing backfills a legacy note or a legacy transaction", !/(^|-->\s*statement-breakpoint\s*)\s*(UPDATE|INSERT)\s/i.test(readMigrations()));
   check("migrations: a deleted note's body is nulled by a database rule, not by convention", readMigrations().includes('"contact_notes"."deleted_at" is not null and "contact_notes"."body" is null'));
 
-  // The engagement store: none configured, and the public store is never used for it.
-  check("engagement: no code writes contact engagements anywhere (M4 is unbuilt)", !/contact_engagements|contactEngagements|ENGAGEMENT_BLOB/i.test(src("lib/db/schema.ts") + src("lib/flags.ts") + src("lib/profile/image-storage.ts")));
-  check("engagement: the only Blob writer is still the profile-photo one, and it is the public store", (() => { const files = ["lib/profile/image-storage.ts"]; return files.every((f) => src(f).includes('access: "public"')); })());
+  // Engagements use the approved private store, with one current PDF per contact.
+  check("engagement: a dedicated private namespace is used, never profile or generic fallback",src("lib/contacts/engagement-storage.ts").includes('access:"private"')||src("lib/contacts/engagement-storage.ts").includes('access: "private"'));
+  check("engagement: the database allows only one current PDF while retaining history",src("lib/db/migrations/0031_contact_engagement_lifecycle.sql").includes("contact_engagement_files_active_idx")&&src("lib/db/migrations/0031_contact_engagement_lifecycle.sql").includes("WHERE removed_at IS NULL"));
 
   // Rename.
   const config = src("next.config.ts");
@@ -696,7 +713,7 @@ function readMigrations(): string {
   const internal = ["lib/routes.ts", "components/layout/nav-items.ts", "components/layout/command-palette.tsx", "components/layout/quick-create-dialog.tsx", "components/home/daily-brief.tsx", "lib/contacts/search.ts", "lib/contacts/metrics.ts", "lib/data/sample-metrics.ts", "app/(app)/contacts/page.tsx"].map((f) => strip(src(f))).join("\n");
   check("rename: no internal link still points at /leads", !/["'`]\/leads[?"'`/]/.test(internal) && !internal.includes("ROUTES.leads"));
   check("rename: the top navigation says Contacts", src("components/layout/nav-items.ts").includes('label: "Contacts"') && !src("components/layout/nav-items.ts").includes('label: "Leads"'));
-  check("rename: the page's visible title and empty states say contacts", (() => { const page = src("app/(app)/contacts/page.tsx"); return page.includes("Contacts\n          </p>") && page.includes("New contact") && page.includes("No contacts yet") && !/>\s*Leads\s*</.test(page); })());
+  check("rename: the page's visible title and empty states say contacts", (() => { const page = src("app/(app)/contacts/page.tsx"); return /<PageIntro\b[^>]*title="Contacts"/.test(page) && page.includes("New contact") && page.includes("No contacts yet") && !/>\s*Leads\s*</.test(page); })());
   check("rename: the new-menu item and dialog say contact", src("components/layout/new-menu.tsx").includes("Contact") && src("components/layout/quick-create-dialog.tsx").includes('title: "New contact"'));
 
   // The role rule is decided by role, never by an address.

@@ -247,8 +247,9 @@ export const config = {
     // catch-all pattern below — without this the dashboard home would render
     // without ever consulting the middleware.
     "/",
-    // Everything except Next internals and static asset extensions.
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|css|js|map)$).*)",
+    // Public renderer assets are versioned code and fonts. Uploaded PDFs use
+    // the separate authenticated transaction API and never this path.
+    "/((?!_next/static|_next/image|favicon.ico|pdfjs/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|css|js|map)$).*)",
     // Always run for API routes, regardless of the pattern above.
     "/(api|trpc)(.*)",
     // Clerk's auto-proxy path.

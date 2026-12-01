@@ -9,21 +9,25 @@
  */
 import { sql } from "drizzle-orm";
 import { CONTACT_NOTE_MAX_LENGTH } from "../contacts/notes.ts";
+import { DEFAULT_VENDOR_DETAIL_FIELDS } from "../transactions/vendor-detail-domain.ts";
 import {
   type AnyPgColumn,
   bigint,
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
   numeric,
   pgEnum,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -265,6 +269,7 @@ export const auditEvents = pgTable(
 
 /** Event types Release 1 is allowed to write. */
 export const RELEASE_1_AUDIT_EVENTS = [
+  "calendar_item_updated", "calendar_label_updated", "calendar_annotation_updated",
   "user_record_created",
   "profile_created",
   "profile_updated",
@@ -288,6 +293,9 @@ export const RELEASE_1_AUDIT_EVENTS = [
   "contact_need_updated",
   "contact_need_status_changed",
   "contact_transaction_linked",
+  "property_list_updated",
+  "showing_updated",
+  "showing_tour_updated",
   // Core V1 — brokerage identity. Field NAMES only in metadata, never values.
   "brokerage_identity_created",
   "brokerage_identity_updated",
@@ -349,6 +357,7 @@ export const transactionType = pgEnum("transaction_type", [
   "commercial_sale",
   "commercial_lease",
   "land",
+  "general_contractor",
 ]);
 
 /** Which side FortMark represents. `dual` is both sides of one deal. */
@@ -358,6 +367,7 @@ export const transactionSide = pgEnum("transaction_side", [
   "dual",
   "landlord",
   "tenant",
+  "gc",
 ]);
 
 export const transactionPartyRole = pgEnum("transaction_party_role", [
@@ -425,6 +435,9 @@ export const transactions = pgTable(
     /** Link to the MLS record when this deal is a listing FortMark can see. */
     listingKey: text("listing_key"),
     mlsNumber: text("mls_number"),
+    /** Verified feed identity. Free-form legacy keys do not imply a live link. */
+    listingDataset: text("listing_dataset"),
+    listingLinkedAt: timestamp("listing_linked_at", { withTimezone: true }),
 
     // --- Money: integer cents and basis points only ---------------------
     listPriceCents: bigint("list_price_cents", { mode: "number" }),
@@ -456,6 +469,15 @@ export const transactions = pgTable(
 
     notes: text("notes"),
 
+    /** Recoverable removal preserves the file, links, evidence and terminal stage. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deletedReason: text("deleted_reason"),
+    listingPlan: jsonb("listing_plan").$type<import("../transactions/workflow-domain.ts").ListingPlan>().notNull().default({ goLiveDate: null, expirationDate: null, status: "draft", reason: null }),
+
+    /** The operational template selected when this file was initialized. */
+    checklistTemplateVersion: text("checklist_template_version").notNull().default("brokerage-starter-v1"),
+    closingReviewRequired: boolean("closing_review_required").notNull().default(false),
+
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -465,6 +487,7 @@ export const transactions = pgTable(
     index("transactions_closing_date_idx").on(t.closingDate),
     index("transactions_listing_key_idx").on(t.listingKey),
     index("transactions_mls_number_idx").on(t.mlsNumber),
+    check("transactions_deleted_terminal_check", sql`${t.deletedAt} is null or ${t.stage} in ('closed','cancelled','fell_through')`),
   ]
 );
 
@@ -515,6 +538,7 @@ export const transactionDeadlines = pgTable(
     label: text("label").notNull(),
     dueDate: date("due_date").notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
     note: text("note"),
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -550,6 +574,161 @@ export const transactionEvents = pgTable(
   },
   (t) => [index("transaction_events_transaction_created_idx").on(t.transactionId, t.createdAt)]
 );
+
+/** Safe receipts make explicit transaction retries recoverable without duplicate writes. */
+export const transactionWriteRequests = pgTable("transaction_write_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  action: text("action").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ transactionId: string; updatedAt: string; deadlineId?: string; attachmentId?: string; vendorSelectionId?: string; vendorDetailId?: string; recordId?: string }>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ name: "transaction_write_requests_pkey", columns: [t.actorUserId, t.requestId] }),
+  index("transaction_write_requests_transaction_idx").on(t.transactionId),
+  check("transaction_write_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+  check("transaction_write_requests_action_check", sql`${t.action} in ('create','edit','stage','add_deadline','edit_deadline','complete_deadline','reopen_deadline','remove_deadline','complete_checklist','reopen_checklist','upload_attachment','remove_attachment','set_attachment_requirement','set_vendor','edit_vendor_details','upload_vendor_attachment','remove_vendor_attachment','link_property','unlink_property','link_tour','unlink_tour','workflow','closing_review','upload_closing_document')`),
+]);
+export type TransactionWriteRequestRow = typeof transactionWriteRequests.$inferSelect;
+
+/** A file keeps the checklist it was opened with, independently of later template changes. */
+export const transactionChecklistItems = pgTable("transaction_checklist_items", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  templateKey: text("template_key").notNull(), label: text("label").notNull(), helpText: text("help_text").notNull().default(""),
+  stage: transactionStage("stage").notNull(), required: boolean("required").notNull().default(true),
+  attachmentRequired: boolean("attachment_required").notNull().default(false),
+  sortOrder: integer("sort_order").notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  completedByUserId: uuid("completed_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  uniqueIndex("transaction_checklist_items_template_idx").on(t.transactionId, t.templateKey),
+  index("transaction_checklist_items_stage_idx").on(t.transactionId, t.stage, t.sortOrder),
+  check("transaction_checklist_items_stage_check", sql`${t.stage} in ('opportunity','offer','under_contract','due_diligence','financing','closing_prep')`),
+  check("transaction_checklist_items_text_check", sql`char_length(btrim(${t.templateKey})) between 1 and 160 and char_length(btrim(${t.label})) between 1 and 240`),
+  check("transaction_checklist_items_order_check", sql`${t.sortOrder} between 0 and 999`),
+  check("transaction_checklist_items_completion_check", sql`${t.completedAt} is not null or ${t.completedByUserId} is null`),
+]);
+export type TransactionChecklistItemRow = typeof transactionChecklistItems.$inferSelect;
+
+/** Published listing templates are immutable and form a brokerage-scoped version history. */
+export const transactionListingChecklistTemplates = pgTable("transaction_listing_checklist_templates", {
+  brokerageKey: text("brokerage_key").notNull(),
+  version: integer("version").notNull(),
+  items: jsonb("items").$type<import("../transactions/checklist-template.ts").ChecklistTemplateItem[]>().notNull(),
+  requiresBrokerReview: boolean("requires_broker_review").notNull(),
+  publishedByUserId: uuid("published_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ columns: [t.brokerageKey, t.version] }),
+  unique("listing_checklist_template_request").on(t.publishedByUserId, t.requestId),
+  check("listing_checklist_template_version_check", sql`${t.version} > 0`),
+  check("listing_checklist_template_items_check", sql`case when jsonb_typeof(${t.items}) = 'array' then jsonb_array_length(${t.items}) between 6 and 24 else false end`),
+  check("listing_checklist_template_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+
+/** The database stores custom Buyer publications from version 2 onward. */
+export const transactionBuyerChecklistTemplates = pgTable("transaction_buyer_checklist_templates", {
+  brokerageKey: text("brokerage_key").notNull(),
+  version: integer("version").notNull(),
+  items: jsonb("items").$type<import("../transactions/checklist-template.ts").ChecklistTemplateItem[]>().notNull(),
+  requiresBrokerReview: boolean("requires_broker_review").notNull(),
+  publishedByUserId: uuid("published_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ columns: [t.brokerageKey, t.version] }),
+  unique("buyer_checklist_template_request").on(t.publishedByUserId, t.requestId),
+  check("buyer_checklist_template_version_check", sql`${t.version} > 1`),
+  check("buyer_checklist_template_items_check", sql`case when jsonb_typeof(${t.items}) = 'array' then jsonb_array_length(${t.items}) between 6 and 24 else false end`),
+  check("buyer_checklist_template_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+
+/** Append-retained work records. Removal hides a row; it never removes its audit history. */
+export const transactionPrivateNotes = pgTable("transaction_private_notes", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  authorUserId: uuid("author_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }), body: text("body").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [index("transaction_private_notes_file_idx").on(t.transactionId, t.createdAt), check("transaction_private_notes_body_check", sql`char_length(btrim(${t.body})) between 1 and 5000`)]);
+export const transactionOpenHouses = pgTable("transaction_open_houses", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(), endsAt: timestamp("ends_at", { withTimezone: true }).notNull(), attendance: integer("attendance"), notes: text("notes").notNull().default(""), status: text("status").notNull().default("planned"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [index("transaction_open_houses_file_idx").on(t.transactionId, t.startsAt), check("transaction_open_houses_values_check", sql`${t.endsAt}>${t.startsAt} and ${t.endsAt}<=${t.startsAt}+interval '1 day' and (${t.attendance} is null or ${t.attendance} between 0 and 100000) and ${t.status} in ('planned','completed','cancelled') and char_length(${t.notes})<=5000`)]);
+export const transactionReopenRequests = pgTable("transaction_reopen_requests", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }), requestedByUserId: uuid("requested_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  reason: text("reason").notNull(), status: text("status").notNull().default("pending"), decidedByUserId: uuid("decided_by_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }), decisionReason: text("decision_reason"), previousClosedDate: date("previous_closed_date"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [index("transaction_reopen_requests_file_idx").on(t.transactionId, t.createdAt), uniqueIndex("transaction_reopen_requests_pending_idx").on(t.transactionId).where(sql`${t.status}='pending'`), check("transaction_reopen_requests_values_check", sql`char_length(btrim(${t.reason})) between 1 and 2000 and ${t.status} in ('pending','approved','denied') and (${t.status}='pending' or (${t.decidedByUserId} is not null and ${t.decisionReason} is not null and char_length(btrim(${t.decisionReason})) between 1 and 2000))`)]);
+
+export const transactionChecklistAttachments = pgTable("transaction_checklist_attachments", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  checklistItemId: uuid("checklist_item_id").notNull().references(() => transactionChecklistItems.id, { onDelete: "restrict" }),
+  storagePath: text("storage_path").notNull(), filename: text("filename").notNull(), contentType: text("content_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(), sha256: text("sha256").notNull(),
+  uploadedByUserId: uuid("uploaded_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("transaction_checklist_attachments_path_idx").on(t.storagePath),
+  index("transaction_checklist_attachments_item_idx").on(t.transactionId, t.checklistItemId),
+  check("transaction_checklist_attachments_size_check", sql`${t.sizeBytes} between 1 and 4194304`),
+  check("transaction_checklist_attachments_type_check", sql`${t.contentType} in ('application/pdf','image/jpeg','image/png')`),
+  check("transaction_checklist_attachments_hash_check", sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+  check("transaction_checklist_attachments_filename_check", sql`char_length(${t.filename}) between 1 and 180`),
+]);
+export type TransactionChecklistAttachmentRow = typeof transactionChecklistAttachments.$inferSelect;
+
+export const transactionChecklistTemplateSettings = pgTable("transaction_checklist_template_settings", {
+  brokerageKey: text("brokerage_key").notNull(), templateKey: text("template_key").notNull(), attachmentRequired: boolean("attachment_required").notNull(),
+  updatedByUserId: uuid("updated_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.brokerageKey, t.templateKey] })]);
+export const transactionSetupWriteRequests = pgTable("transaction_setup_write_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }), requestId: uuid("request_id").notNull(), brokerageKey: text("brokerage_key").notNull(), action: text("action").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ templateKey: string; updatedAt: string }>().notNull(), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.actorUserId, t.requestId] }), check("transaction_setup_requests_action_check", sql`${t.action}='checklist_default'`), check("transaction_setup_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`)]);
+
+export const brokerageVendors = pgTable("brokerage_vendors", {
+  id: uuid("id").primaryKey().defaultRandom(), brokerageKey: text("brokerage_key").notNull(), name: text("name").notNull(), company: text("company"), email: text("email"), phone: text("phone"),
+  categories: text("categories").array().$type<import("../transactions/vendor-domain.ts").VendorRole[]>().notNull(), approved: boolean("approved").notNull().default(false),
+  createdByUserId: uuid("created_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }), updatedByUserId: uuid("updated_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [index("brokerage_vendors_book_idx").on(t.brokerageKey, t.approved), check("brokerage_vendors_name_check", sql`char_length(btrim(${t.name})) between 1 and 160`), check("brokerage_vendors_categories_check", sql`cardinality(${t.categories}) between 1 and 8 and ${t.categories} <@ ARRAY['inspector','mortgage','appraiser','termite','insurance','title','attorney','other']::text[]`)]);
+export type BrokerageVendorRow = typeof brokerageVendors.$inferSelect;
+export const brokerageVendorWriteRequests = pgTable("brokerage_vendor_write_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }), requestId: uuid("request_id").notNull(), brokerageKey: text("brokerage_key").notNull(), vendorId: uuid("vendor_id").notNull().references(() => brokerageVendors.id, { onDelete: "restrict" }), action: text("action").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ vendorId: string; updatedAt: string }>().notNull(), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.actorUserId, t.requestId] }), check("brokerage_vendor_requests_action_check", sql`${t.action} in ('create','edit')`), check("brokerage_vendor_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`)]);
+export const transactionVendorSelections = pgTable("transaction_vendor_selections", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "cascade" }), role: text("role").$type<import("../transactions/vendor-domain.ts").VendorRole>().notNull(), status: text("status").$type<"selected" | "not_needed" | "unset">().notNull(), vendorId: uuid("vendor_id").references(() => brokerageVendors.id, { onDelete: "restrict" }),
+  vendorName: text("vendor_name"), company: text("company"), email: text("email"), phone: text("phone"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  detailId: uuid("detail_id").references((): AnyPgColumn => transactionVendorEngagements.id, { onDelete: "restrict" }),
+}, t => [uniqueIndex("transaction_vendor_selections_role_idx").on(t.transactionId, t.role), check("transaction_vendor_selections_role_check", sql`${t.role} in ('inspector','mortgage','appraiser','termite','insurance','title','attorney','other')`), check("transaction_vendor_selections_status_check", sql`${t.status} in ('selected','not_needed','unset')`), check("transaction_vendor_selections_vendor_check", sql`(${t.status}='selected' and ${t.vendorId} is not null and ${t.vendorName} is not null) or (${t.status}<>'selected' and ${t.vendorId} is null and ${t.vendorName} is null and ${t.company} is null and ${t.email} is null and ${t.phone} is null)`)]);
+export type TransactionVendorSelectionRow = typeof transactionVendorSelections.$inferSelect;
+
+/** Immutable vendor identity per selection generation; replacement never adopts old reports. */
+export const transactionVendorEngagements = pgTable("transaction_vendor_engagements", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  role: text("role").$type<import("../transactions/vendor-domain.ts").VendorRole>().notNull(), vendorId: uuid("vendor_id").notNull().references(() => brokerageVendors.id, { onDelete: "restrict" }),
+  vendorName: text("vendor_name").notNull(), company: text("company"), email: text("email"), phone: text("phone"),
+  details: jsonb("details").$type<import("../transactions/vendor-detail-domain.ts").VendorDetailFields>().notNull().default({ ...DEFAULT_VENDOR_DETAIL_FIELDS }),
+  createdByUserId: uuid("created_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }), updatedByUserId: uuid("updated_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [index("transaction_vendor_engagements_file_idx").on(t.transactionId, t.role, t.createdAt), check("transaction_vendor_engagements_role_check", sql`${t.role} in ('inspector','mortgage','appraiser','termite','insurance','title','attorney','other')`), check("transaction_vendor_engagements_details_check", sql`jsonb_typeof(${t.details})='object'`)]);
+export type TransactionVendorEngagementRow = typeof transactionVendorEngagements.$inferSelect;
+
+export const transactionVendorAttachments = pgTable("transaction_vendor_attachments", {
+  id: uuid("id").primaryKey().defaultRandom(), transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }), detailId: uuid("detail_id").notNull().references(() => transactionVendorEngagements.id, { onDelete: "restrict" }),
+  kind: text("kind").$type<import("../transactions/vendor-detail-domain.ts").VendorAttachmentKind>().notNull(), storagePath: text("storage_path").notNull(), filename: text("filename").notNull(), contentType: text("content_type").notNull(), sizeBytes: integer("size_bytes").notNull(), sha256: text("sha256").notNull(),
+  uploadedByUserId: uuid("uploaded_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [uniqueIndex("transaction_vendor_attachments_path_idx").on(t.storagePath), index("transaction_vendor_attachments_detail_idx").on(t.transactionId, t.detailId), check("transaction_vendor_attachments_kind_check", sql`${t.kind} in ('report','invoice','pre_approval','loan_estimate','insurance_quote','other')`), check("transaction_vendor_attachments_size_check", sql`${t.sizeBytes} between 1 and 4194304`), check("transaction_vendor_attachments_type_check", sql`${t.contentType} in ('application/pdf','image/jpeg','image/png')`), check("transaction_vendor_attachments_hash_check", sql`${t.sha256} ~ '^[0-9a-f]{64}$'`), check("transaction_vendor_attachments_filename_check", sql`char_length(${t.filename}) between 1 and 180`)]);
+export type TransactionVendorAttachmentRow = typeof transactionVendorAttachments.$inferSelect;
 
 // ===========================================================================
 // Release D — Contacts (the people layer)
@@ -636,6 +815,9 @@ export const contacts = pgTable(
     /** Normalised to E.164 on write. */
     phoneE164: text("phone_e164"),
     company: text("company"),
+    /** Optional, private relationship context; omitted from contact list DTOs. */
+    about: text("about").notNull().default(""),
+    personalDetails: jsonb("personal_details").$type<{ label: string; value: string }[]>().notNull().default([]),
     /**
      * Birthday, month and day only. A year is deliberately never stored: it is
      * not needed to remember a birthday, it would invite an age calculation
@@ -652,6 +834,17 @@ export const contacts = pgTable(
     /** Derived from activities on write; read here so lists need no join. */
     lastContactAt: timestamp("last_contact_at", { withTimezone: true }),
     nextFollowUpAt: timestamp("next_follow_up_at", { withTimezone: true }),
+    nextActionId: uuid("next_action_id"),
+    nextActionKind: text("next_action_kind"),
+    nextActionPurpose: text("next_action_purpose"),
+    nextActionDueAt: timestamp("next_action_due_at", { withTimezone: true }),
+    nextActionAssignedUserId: uuid("next_action_assigned_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }),
+    /** Merged sources remain archived tombstones; normal reads use the keeper. */
+    mergedIntoContactId: uuid("merged_into_contact_id").references((): AnyPgColumn => contacts.id, { onDelete: "restrict" }),
+    mergedAt: timestamp("merged_at", { withTimezone: true }),
+    /** Recoverable deletion never removes this contact or its linked records. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deletedByUserId: uuid("deleted_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -660,6 +853,18 @@ export const contacts = pgTable(
     index("contacts_agent_idx").on(t.assignedAgentUserId),
     index("contacts_last_contact_idx").on(t.lastContactAt),
     index("contacts_email_idx").on(t.email),
+    index("contacts_next_action_due_idx").on(t.nextActionDueAt),
+    index("contacts_merged_into_idx").on(t.mergedIntoContactId),
+    index("contacts_deleted_idx").on(t.brokerageKey,t.assignedAgentUserId,t.deletedAt),
+    check("contacts_merge_pointer_check", sql`(${t.mergedIntoContactId} is null and ${t.mergedAt} is null) or (${t.mergedIntoContactId} is not null and ${t.mergedAt} is not null and ${t.mergedIntoContactId} <> ${t.id} and ${t.stage} = 'archived')`),
+    check("contacts_next_action_check", sql`(
+      (${t.nextActionId} is null and ${t.nextActionKind} is null and ${t.nextActionPurpose} is null and ${t.nextActionDueAt} is null and ${t.nextActionAssignedUserId} is null)
+      or (${t.nextActionId} is not null and ${t.nextActionKind} is not null and ${t.nextActionPurpose} is not null and ${t.nextActionDueAt} is not null and ${t.nextActionAssignedUserId} is not null
+        and ${t.nextActionKind} in ('call','email','text','meeting','custom') and char_length(${t.nextActionPurpose}) <= 240 and char_length(btrim(${t.nextActionPurpose})) >= 1
+        and ${t.nextFollowUpAt} is not null and ${t.nextFollowUpAt} = (((${t.nextActionDueAt} at time zone 'America/New_York')::date + time '12:00') at time zone 'UTC'))
+    )`),
+    check("contacts_about_check", sql`char_length(${t.about}) <= 2000`),
+    check("contacts_personal_details_check", sql`case when jsonb_typeof(${t.personalDetails}) = 'array' then jsonb_array_length(${t.personalDetails}) <= 20 and octet_length(${t.personalDetails}::text) <= 50000 else false end`),
     // Both null, or a real calendar day. February 29 is allowed because the
     // year is unknown; February 30 and April 31 are not.
     check(
@@ -668,6 +873,36 @@ export const contacts = pgTable(
     ),
   ]
 );
+
+/** One active private PDF; replacements remain as soft-retained history. */
+export const contactEngagementFiles = pgTable("contact_engagement_files", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  contactId: uuid("contact_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  storagePath: text("storage_path").notNull(), filename: text("filename").notNull(),
+  contentType: text("content_type").notNull(), sizeBytes: integer("size_bytes").notNull(), sha256: text("sha256").notNull(),
+  uploadedByUserId: uuid("uploaded_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("contact_engagement_files_path_idx").on(t.storagePath),
+  uniqueIndex("contact_engagement_files_active_idx").on(t.contactId).where(sql`${t.removedAt} is null`),
+  index("contact_engagement_files_contact_idx").on(t.contactId,t.createdAt),
+  check("contact_engagement_files_type_check", sql`${t.contentType}='application/pdf'`),
+  check("contact_engagement_files_size_check", sql`${t.sizeBytes} between 1 and 4194304`),
+  check("contact_engagement_files_filename_check", sql`char_length(${t.filename}) between 1 and 180`),
+  check("contact_engagement_files_hash_check", sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+]);
+export type ContactEngagementFileRow = typeof contactEngagementFiles.$inferSelect;
+export const contactLifecycleRequests = pgTable("contact_lifecycle_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }), requestId: uuid("request_id").notNull(),
+  brokerageKey: text("brokerage_key").notNull(), contactId: uuid("contact_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  action: text("action").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ contactId: string; updatedAt: string; engagementId?: string }>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.actorUserId,t.requestId] }),
+  check("contact_lifecycle_requests_action_check", sql`${t.action} in ('delete','restore','upload_engagement','remove_engagement')`),
+  check("contact_lifecycle_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
 
 export const contactOpportunities = pgTable(
   "contact_opportunities",
@@ -793,9 +1028,11 @@ export const contactNeeds = pgTable(
       .notNull()
       .references(() => contacts.id, { onDelete: "cascade" }),
     kind: contactNeedKind("kind").notNull(),
+    kindOther: text("kind_other"),
     status: contactNeedStatus("status").notNull().default("active"),
     /** FortMark property-type values, validated by the service. */
     propertyTypes: text("property_types").array().notNull().default(sql`'{}'::text[]`),
+    propertyTypeOther: text("property_type_other"),
     /** Cities / neighbourhoods as FortMark names them. */
     areas: text("areas").array().notNull().default(sql`'{}'::text[]`),
     priceMinCents: bigint("price_min_cents", { mode: "number" }),
@@ -808,6 +1045,7 @@ export const contactNeeds = pgTable(
     timelineNote: text("timeline_note"),
     /** Null when it does not apply (a seller, a lessor) or was not asked. */
     financing: contactNeedFinancing("financing"),
+    financingOther: text("financing_other"),
     mustHaves: text("must_haves").array().notNull().default(sql`'{}'::text[]`),
     avoid: text("avoid").array().notNull().default(sql`'{}'::text[]`),
     additionalRequirements: text("additional_requirements"),
@@ -821,6 +1059,11 @@ export const contactNeeds = pgTable(
     check("contact_needs_price_check", sql`(${t.priceMinCents} is null or ${t.priceMinCents} >= 0) and (${t.priceMaxCents} is null or ${t.priceMaxCents} >= 0) and (${t.priceMinCents} is null or ${t.priceMaxCents} is null or ${t.priceMaxCents} >= ${t.priceMinCents})`),
     check("contact_needs_size_check", sql`(${t.minBeds} is null or ${t.minBeds} between 0 and 30) and (${t.minBaths} is null or (${t.minBaths} between 0 and 30 and (${t.minBaths} * 2) = trunc(${t.minBaths} * 2))) and (${t.minSqft} is null or ${t.minSqft} >= 0)`),
     check("contact_needs_bounds_check", sql`cardinality(${t.propertyTypes}) <= 8 and cardinality(${t.areas}) <= 12 and cardinality(${t.mustHaves}) <= 20 and cardinality(${t.avoid}) <= 20 and (${t.timelineNote} is null or char_length(${t.timelineNote}) <= 200) and (${t.additionalRequirements} is null or char_length(${t.additionalRequirements}) <= 2000)`),
+    // Nullable preserves old Other rows; newly saved content is required by
+    // the service to explain a selected Other. Inactive descriptions cannot linger.
+    check("contact_needs_kind_other_check", sql`${t.kindOther} is null or (${t.kind} = 'other' and char_length(btrim(${t.kindOther})) between 1 and 200)`),
+    check("contact_needs_property_type_other_check", sql`${t.propertyTypeOther} is null or ('other' = any(${t.propertyTypes}) and char_length(btrim(${t.propertyTypeOther})) between 1 and 200)`),
+    check("contact_needs_financing_other_check", sql`${t.financingOther} is null or (${t.financing} is not null and ${t.financing} = 'other' and char_length(btrim(${t.financingOther})) between 1 and 200)`),
   ]
 );
 
@@ -1044,3 +1287,348 @@ export const mlsMemberLinks = pgTable(
 );
 
 export type MlsMemberLinkRow = typeof mlsMemberLinks.$inferSelect;
+
+/** Private preferences, keyed by the verified Dashboard identity. No role override. */
+export const personalWorkspaces = pgTable("personal_workspaces", {
+  ownerUserId: uuid("owner_user_id").notNull().references(()=>dashboardUsers.id,{onDelete:"cascade"}),
+  namespace:text("namespace").notNull(),
+  data:jsonb("data").$type<Record<string,string>>().notNull().default({}),
+  revision:integer("revision").notNull().default(1),
+  updatedAt:timestamp("updated_at",{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.ownerUserId,t.namespace]})]);
+
+/** Scoped idempotency receipts. Submitted contact values never enter audit. */
+export const contactCreateRequests = pgTable("contact_create_requests", {
+  brokerageKey: text("brokerage_key").notNull(),
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  contactId: uuid("contact_id").notNull().references(() => contacts.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ name: "contact_create_requests_pkey", columns: [t.brokerageKey, t.actorUserId, t.requestId] }),
+  check("contact_create_requests_payload_hash_check", sql`length(${t.payloadHash}) = 64`),
+]);
+
+/** Durable batch receipts contain safe IDs/counts only, never submitted CSV values. */
+export const contactImportRequests = pgTable("contact_import_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ name: "contact_import_requests_pkey", columns: [t.actorUserId, t.requestId] }), check("contact_import_requests_hash_check", sql`length(${t.payloadHash}) = 64`)]);
+
+export const contactMergeRequests = pgTable("contact_merge_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  keeperId: uuid("keeper_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  sourceId: uuid("source_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [uniqueIndex("contact_merge_requests_actor_request_idx").on(t.actorUserId, t.requestId), check("contact_merge_requests_hash_check", sql`length(${t.payloadHash}) = 64`)]);
+
+/** Private named collections; their original compatibility anchor survives contact merges. */
+export const propertyLists = pgTable("property_lists", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ownerUserId: uuid("owner_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  brokerageKey: text("brokerage_key").notNull(),
+  contactId: uuid("contact_id").references(() => contacts.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  createRequestId: uuid("create_request_id"),
+  createPayloadHash: text("create_payload_hash"),
+  defaultForContactId: uuid("default_for_contact_id"),
+}, t => [
+  index("property_lists_owner_updated_idx").on(t.ownerUserId, t.updatedAt.desc(), t.id.desc()),
+  index("property_lists_contact_idx").on(t.contactId),
+  uniqueIndex("property_lists_owner_request_idx").on(t.ownerUserId, t.createRequestId).where(sql`${t.createRequestId} is not null`),
+  uniqueIndex("property_lists_owner_default_idx").on(t.ownerUserId, t.defaultForContactId).where(sql`${t.defaultForContactId} is not null`),
+  check("property_lists_name_check", sql`char_length(${t.name}) between 1 and 120 and btrim(${t.name}) = ${t.name} and ${t.name} !~ '[[:cntrl:]]'`),
+  check("property_lists_request_check", sql`(${t.createRequestId} is null and ${t.createPayloadHash} is null) or (${t.createRequestId} is not null and ${t.createPayloadHash} is not null and ${t.createPayloadHash} ~ '^[0-9a-f]{64}$')`),
+]);
+export type PropertyListRow = typeof propertyLists.$inferSelect;
+
+/** Explicit read-only grants. Owning or administering a contact grants no list access. */
+export const propertyListShares = pgTable("property_list_shares", {
+  listId: uuid("list_id").notNull().references(() => propertyLists.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => dashboardUsers.id, { onDelete: "cascade" }),
+  sharedByUserId: uuid("shared_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.listId, t.userId] }), index("property_list_shares_user_idx").on(t.userId, t.listId), check("property_list_shares_not_self", sql`${t.userId} <> ${t.sharedByUserId}`)]);
+
+/** Saved MLS references only. Display fields/media are hydrated afresh, never copied into CRM storage. */
+export const contactProperties = pgTable("contact_properties", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  listId: uuid("list_id").notNull().references(() => propertyLists.id, { onDelete: "restrict" }),
+  contactId: uuid("contact_id").references(() => contacts.id, { onDelete: "set null" }),
+  dataset: text("dataset").notNull(),
+  listingId: text("listing_id").notNull(),
+  mlsNumber: text("mls_number").notNull(),
+  createdByUserId: uuid("created_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  removedAt: timestamp("removed_at", { withTimezone: true }),
+  /** Private research text, never MLS display data or audit content. */
+  notes: text("notes").notNull().default(""),
+  reviewStatus: text("review_status").notNull().default("to_review"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  index("contact_properties_contact_created_idx").on(t.contactId, t.createdAt.desc(), t.id.desc()),
+  index("contact_properties_list_created_idx").on(t.listId, t.createdAt.desc(), t.id.desc()),
+  uniqueIndex("contact_properties_live_listing_idx").on(t.listId, t.dataset, t.listingId).where(sql`${t.removedAt} is null`),
+  check("contact_properties_dataset_check", sql`${t.dataset} ~ '^[A-Za-z0-9_-]{1,80}$'`),
+  check("contact_properties_listing_id_check", sql`char_length(${t.listingId}) between 1 and 256 and btrim(${t.listingId}) = ${t.listingId} and ${t.listingId} !~ '[[:cntrl:]]'`),
+  check("contact_properties_mls_number_check", sql`${t.mlsNumber} ~ '^[A-Z0-9][A-Z0-9-]{0,39}$' and ${t.mlsNumber} ~ '[0-9]'`),
+  check("contact_properties_notes_check", sql`char_length(${t.notes}) <= 5000`),
+  check("contact_properties_review_status_check", sql`${t.reviewStatus} in ('to_review','shortlisted','ruled_out')`),
+]);
+export type ContactPropertyRow = typeof contactProperties.$inferSelect;
+
+/** Durable transfer receipts contain safe membership/list IDs, never private research text. */
+export const propertyTransferRequests = pgTable("property_transfer_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  sourceListId: uuid("source_list_id").notNull().references(() => propertyLists.id, { onDelete: "restrict" }),
+  targetListId: uuid("target_list_id").notNull().references(() => propertyLists.id, { onDelete: "restrict" }),
+  sourcePropertyId: uuid("source_property_id").notNull().references(() => contactProperties.id, { onDelete: "restrict" }),
+  payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ propertyId: string; sourceRemoved: boolean; targetListId: string }>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ name: "property_transfer_requests_pkey", columns: [t.actorUserId, t.requestId] }),
+  check("property_transfer_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+  check("property_transfer_requests_lists_check", sql`${t.sourceListId} <> ${t.targetListId}`),
+]);
+export type PropertyTransferRequestRow = typeof propertyTransferRequests.$inferSelect;
+
+/** Owner-private appointments keep only a durable MLS reference and user-entered details. */
+export const showings = pgTable("showings", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ownerUserId: uuid("owner_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  brokerageKey: text("brokerage_key").notNull(),
+  contactId: uuid("contact_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  sourcePropertyId: uuid("source_property_id").notNull().references(() => contactProperties.id, { onDelete: "restrict" }),
+  dataset: text("dataset").notNull(),
+  listingId: text("listing_id").notNull(),
+  mlsNumber: text("mls_number").notNull(),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+  meetingDetails: text("meeting_details").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  status: text("status").notNull().default("scheduled"),
+  feedbackLikes: text("feedback_likes").notNull().default(""),
+  feedbackConcerns: text("feedback_concerns").notNull().default(""),
+  feedbackSummary: text("feedback_summary").notNull().default(""),
+  visitedAt: timestamp("visited_at", { withTimezone: true }),
+  cancelReason: text("cancel_reason").notNull().default(""),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createRequestId: uuid("create_request_id").notNull(),
+  createPayloadHash: text("create_payload_hash").notNull(),
+}, t => [
+  index("showings_owner_starts_idx").on(t.ownerUserId, t.startsAt, t.id),
+  index("showings_contact_idx").on(t.contactId),
+  index("showings_source_property_idx").on(t.sourcePropertyId),
+  uniqueIndex("showings_owner_request_idx").on(t.ownerUserId, t.createRequestId),
+  check("showings_dataset_check", sql`${t.dataset} ~ '^[A-Za-z0-9_-]{1,80}$'`),
+  check("showings_listing_id_check", sql`char_length(${t.listingId}) between 1 and 256 and btrim(${t.listingId}) = ${t.listingId} and ${t.listingId} !~ '[[:cntrl:]]'`),
+  check("showings_mls_number_check", sql`${t.mlsNumber} ~ '^[A-Z0-9][A-Z0-9-]{0,39}$' and ${t.mlsNumber} ~ '[0-9]'`),
+  check("showings_duration_check", sql`${t.endsAt} - ${t.startsAt} between interval '15 minutes' and interval '240 minutes'`),
+  check("showings_status_check", sql`${t.status} in ('scheduled','completed','cancelled')`),
+  check("showings_text_bounds_check", sql`char_length(${t.meetingDetails}) <= 1000 and char_length(${t.notes}) <= 2000 and char_length(${t.feedbackLikes}) <= 2000 and char_length(${t.feedbackConcerns}) <= 2000 and char_length(${t.feedbackSummary}) <= 2000 and char_length(${t.cancelReason}) <= 1000`),
+  check("showings_completion_check", sql`(${t.status} = 'completed' and ${t.visitedAt} is not null) or (${t.status} <> 'completed' and ${t.visitedAt} is null)`),
+  check("showings_cancellation_check", sql`(${t.status} = 'cancelled' and ${t.cancelReason} ~ '[^[:space:]]') or (${t.status} <> 'cancelled' and ${t.cancelReason} = '')`),
+  check("showings_create_hash_check", sql`${t.createPayloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+export type ShowingRow = typeof showings.$inferSelect;
+
+/** Appointment mutation receipts retain safe IDs/revisions, never meeting details or feedback. */
+export const showingMutationRequests = pgTable("showing_mutation_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  showingId: uuid("showing_id").notNull().references(() => showings.id, { onDelete: "restrict" }),
+  payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ showingId: string; updatedAt: string }>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ name: "showing_mutation_requests_pkey", columns: [t.actorUserId, t.requestId] }),
+  index("showing_mutation_requests_showing_idx").on(t.showingId),
+  check("showing_mutation_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+export type ShowingMutationRequestRow = typeof showingMutationRequests.$inferSelect;
+
+/** Private tour drafts retain user input and IDs only. Routing responses stay transient. */
+export const savedShowingTours = pgTable("saved_showing_tours", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ownerUserId: uuid("owner_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  brokerageKey: text("brokerage_key").notNull(),
+  contactId: uuid("contact_id").notNull().references(() => contacts.id, { onDelete: "restrict" }),
+  sourceListId: uuid("source_list_id").notNull().references(() => propertyLists.id, { onDelete: "restrict" }),
+  name: text("name").notNull(), notes: text("notes").notNull().default(""),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  bufferMinutes: integer("buffer_minutes").notNull().default(10),
+  firstPropertyId: text("first_property_id").notNull().default("auto"),
+  originAddress: text("origin_address").notNull().default(""),
+  endMode: text("end_mode").notNull().default("last_property"),
+  endAddress: text("end_address").notNull().default(""),
+  /** Server-only signing material. Never project into DTOs, audit metadata or review tokens. */
+  reviewKey: text("review_key").notNull().default(sql`replace(gen_random_uuid()::text,'-','') || replace(gen_random_uuid()::text,'-','')`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  lastScheduledAt: timestamp("last_scheduled_at", { withTimezone: true }),
+  createRequestId: uuid("create_request_id").notNull(), createPayloadHash: text("create_payload_hash").notNull(),
+}, t => [
+  index("saved_showing_tours_owner_idx").on(t.ownerUserId, t.updatedAt, t.id),
+  index("saved_showing_tours_contact_idx").on(t.contactId),
+  index("saved_showing_tours_list_idx").on(t.sourceListId),
+  uniqueIndex("saved_showing_tours_owner_request_idx").on(t.ownerUserId, t.createRequestId),
+  check("saved_showing_tours_name_check", sql`char_length(btrim(${t.name})) between 1 and 120`),
+  check("saved_showing_tours_text_check", sql`char_length(${t.notes}) <= 4000 and char_length(${t.originAddress}) <= 500 and char_length(${t.endAddress}) <= 500`),
+  check("saved_showing_tours_buffer_check", sql`${t.bufferMinutes} between 0 and 60`),
+  check("saved_showing_tours_first_check", sql`${t.firstPropertyId} = 'auto' or ${t.firstPropertyId} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`),
+  check("saved_showing_tours_end_check", sql`${t.endMode} in ('last_property','return_to_start','address') and (${t.endMode} <> 'address' or char_length(btrim(${t.endAddress})) > 0)`),
+  check("saved_showing_tours_hash_check", sql`${t.reviewKey} ~ '^[0-9a-f]{64}$' and ${t.createPayloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+export type SavedShowingTourRow = typeof savedShowingTours.$inferSelect;
+
+export const savedTourStops = pgTable("saved_tour_stops", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tourId: uuid("tour_id").notNull().references(() => savedShowingTours.id, { onDelete: "restrict" }),
+  propertyId: uuid("property_id").notNull().references(() => contactProperties.id, { onDelete: "restrict" }),
+  position: integer("position").notNull(), visitMinutes: integer("visit_minutes").notNull(),
+  lockTime: boolean("lock_time").notNull().default(false),
+  linkedShowingId: uuid("linked_showing_id").references(() => showings.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  // SQL migration makes the position constraint deferred for atomic reorder operations.
+  unique("saved_tour_stops_position_key").on(t.tourId, t.position),
+  uniqueIndex("saved_tour_stops_property_idx").on(t.tourId, t.propertyId),
+  index("saved_tour_stops_showing_idx").on(t.linkedShowingId),
+  check("saved_tour_stops_position_check", sql`${t.position} between 0 and 7`),
+  check("saved_tour_stops_duration_check", sql`${t.visitMinutes} between 15 and 240`),
+  check("saved_tour_stops_lock_check", sql`not ${t.lockTime} or ${t.linkedShowingId} is not null`),
+]);
+export type SavedTourStopRow = typeof savedTourStops.$inferSelect;
+
+export const savedTourRequests = pgTable("saved_tour_requests", {
+  actorUserId: uuid("actor_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  requestId: uuid("request_id").notNull(),
+  tourId: uuid("tour_id").notNull().references(() => savedShowingTours.id, { onDelete: "restrict" }),
+  action: text("action").notNull(), payloadHash: text("payload_hash").notNull(),
+  result: jsonb("result").$type<{ tourId: string; showingIds?: string[] }>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ name: "saved_tour_requests_pkey", columns: [t.actorUserId, t.requestId] }),
+  check("saved_tour_requests_action_check", sql`${t.action} in ('edit','archive','schedule')`),
+  check("saved_tour_requests_hash_check", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+
+/** Explicit associations. Readers must independently satisfy both parent scopes. */
+export const transactionShowingTours = pgTable("transaction_showing_tours", {
+ id: uuid("id").primaryKey().defaultRandom(),
+ transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+ tourId: uuid("tour_id").notNull().references(() => savedShowingTours.id, { onDelete: "restrict" }),
+ createdByUserId: uuid("created_by_user_id").references(() => dashboardUsers.id, { onDelete: "set null" }),
+ createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+ updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+ removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [uniqueIndex("transaction_showing_tours_pair_idx").on(t.transactionId,t.tourId), index("transaction_showing_tours_tour_idx").on(t.tourId,t.removedAt)]);
+export type TransactionShowingTourRow = typeof transactionShowingTours.$inferSelect;
+
+/** Owner-private color vocabulary. Defaults are virtual until an explicit write materializes them. */
+export const calendarLabels = pgTable("calendar_labels", {
+  ownerUserId: uuid("owner_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }), brokerageKey: text("brokerage_key").notNull(), id: text("id").notNull(), name: text("name").notNull(), color: text("color").$type<import("../calendar/personal-domain.ts").CalendarColor>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(), archivedAt: timestamp("archived_at", { withTimezone: true }),
+}, t => [primaryKey({ columns: [t.ownerUserId, t.brokerageKey, t.id] }), index("calendar_labels_owner_active_idx").on(t.ownerUserId,t.brokerageKey,t.archivedAt), check("calendar_labels_name_check",sql`char_length(btrim(${t.name})) between 1 and 60`), check("calendar_labels_color_check",sql`${t.color} in ('red','amber','green','blue','purple','teal','slate','pink')`),check("calendar_labels_id_check",sql`${t.id} in ('urgent','important','low-priority','personal') or ${t.id} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`)]);
+export type CalendarLabelRow = typeof calendarLabels.$inferSelect;
+export const personalCalendarItems = pgTable("personal_calendar_items", {
+  id: uuid("id").primaryKey().defaultRandom(), ownerUserId: uuid("owner_user_id").notNull().references(() => dashboardUsers.id,{onDelete:"restrict"}), brokerageKey:text("brokerage_key").notNull(), title:text("title").notNull(),notes:text("notes").notNull().default(""),location:text("location").notNull().default(""),day:date("day").notNull(),allDay:boolean("all_day").notNull(),startsAt:timestamp("starts_at",{withTimezone:true}),endsAt:timestamp("ends_at",{withTimezone:true}),blocksTime:boolean("blocks_time").notNull().default(false),labelId:text("label_id"),createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp("updated_at",{withTimezone:true}).notNull().defaultNow(),cancelledAt:timestamp("cancelled_at",{withTimezone:true}),
+},t=>[index("personal_calendar_items_owner_day_idx").on(t.ownerUserId,t.brokerageKey,t.day),index("personal_calendar_items_owner_time_idx").on(t.ownerUserId,t.brokerageKey,t.startsAt),foreignKey({columns:[t.ownerUserId,t.brokerageKey,t.labelId],foreignColumns:[calendarLabels.ownerUserId,calendarLabels.brokerageKey,calendarLabels.id]}).onDelete("restrict"),check("personal_calendar_items_text_check",sql`char_length(btrim(${t.title})) between 1 and 200 and char_length(${t.notes})<=5000 and char_length(${t.location})<=500`),check("personal_calendar_items_time_check",sql`(${t.allDay} and ${t.startsAt} is null and ${t.endsAt} is null and not ${t.blocksTime}) or (not ${t.allDay} and ${t.startsAt} is not null and ${t.endsAt} is not null and ${t.endsAt}>${t.startsAt} and ${t.endsAt}-${t.startsAt}<=interval '7 days' and (${t.startsAt} at time zone 'America/New_York')::date=${t.day})`)]);
+export type PersonalCalendarItemRow=typeof personalCalendarItems.$inferSelect;
+export const calendarItemAnnotations=pgTable("calendar_item_annotations",{
+  ownerUserId:uuid("owner_user_id").notNull().references(()=>dashboardUsers.id,{onDelete:"restrict"}),brokerageKey:text("brokerage_key").notNull(),itemId:text("item_id").notNull(),kind:text("kind").$type<import("../calendar/domain.ts").CalendarKind>().notNull(),sourceId:uuid("source_id").notNull(),labelId:text("label_id"),createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp("updated_at",{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.ownerUserId,t.brokerageKey,t.itemId,t.kind,t.sourceId]}),index("calendar_annotations_source_idx").on(t.ownerUserId,t.brokerageKey,t.kind,t.sourceId),foreignKey({columns:[t.ownerUserId,t.brokerageKey,t.labelId],foreignColumns:[calendarLabels.ownerUserId,calendarLabels.brokerageKey,calendarLabels.id]}).onDelete("restrict"),check("calendar_annotations_kind_check",sql`${t.kind} in ('showing','tour','transaction_deadline','next_action','reminder')`),check("calendar_annotations_item_check",sql`char_length(${t.itemId}) between 1 and 100`)]);
+export type CalendarItemAnnotationRow=typeof calendarItemAnnotations.$inferSelect;
+export const calendarWriteRequests=pgTable("calendar_write_requests",{
+  actorUserId:uuid("actor_user_id").notNull().references(()=>dashboardUsers.id,{onDelete:"restrict"}),requestId:uuid("request_id").notNull(),brokerageKey:text("brokerage_key").notNull(),action:text("action").notNull(),payloadHash:text("payload_hash").notNull(),result:jsonb("result").$type<{itemId?:string;labelId?:string;annotationItemId?:string;updatedAt:string}>().notNull(),createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.actorUserId,t.requestId]}),check("calendar_requests_action_check",sql`${t.action} in ('create_item','update_item','cancel_item','create_label','update_label','archive_label','annotate')`),check("calendar_requests_hash_check",sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`)]);
+
+/** Each submission and its decision stay with the transaction's history. */
+export const transactionClosingReviews = pgTable("transaction_closing_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  submittedByUserId: uuid("submitted_by_user_id").notNull().references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  submissionNote: text("submission_note").notNull().default(""),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  fileRevision: timestamp("file_revision", { withTimezone: true }).notNull(),
+  actualClosingDate: date("actual_closing_date"),
+  acknowledgementVersion: text("acknowledgement_version"),
+  acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+  status: text("status").$type<import("../transactions/closing-review-domain.ts").ClosingReviewRoundStatus>().notNull().default("pending"),
+  decidedByUserId: uuid("decided_by_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  decisionReason: text("decision_reason"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+}, t => [
+  unique("transaction_closing_reviews_file_key").on(t.transactionId, t.id),
+  uniqueIndex("transaction_closing_reviews_revision_idx").on(t.transactionId, t.fileRevision.desc()),
+  index("transaction_closing_reviews_pending_idx").on(t.submittedAt, t.id).where(sql`${t.status}='pending'`),
+  check("transaction_closing_reviews_actual_date_check", sql`${t.actualClosingDate} is null or (${t.actualClosingDate} >= date '0001-01-01' and ${t.actualClosingDate} <= (${t.submittedAt} at time zone 'America/New_York')::date)`),
+  check("transaction_closing_reviews_values_check", sql`char_length(${t.submissionNote})<=2000
+    and ((${t.acknowledgementVersion} is null and ${t.acknowledgedAt} is null)
+      or (${t.acknowledgementVersion} is not null and char_length(btrim(${t.acknowledgementVersion})) between 1 and 120
+        and ${t.acknowledgedAt} is not null and ${t.acknowledgedAt}=${t.submittedAt}))
+    and (${t.decisionReason} is null or char_length(${t.decisionReason})<=2000) and (
+      (${t.status}='pending' and ${t.decidedByUserId} is null and ${t.decidedAt} is null and ${t.decisionReason} is null)
+      or (${t.status} in ('returned','approved') and ${t.decidedByUserId} is not null and ${t.decidedAt} is not null
+        and (${t.status}='approved' or (${t.decisionReason} is not null and char_length(btrim(${t.decisionReason})) between 1 and 2000))))`),
+]);
+
+export const transactionClosingDocuments = pgTable("transaction_closing_documents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "restrict" }),
+  title: text("title").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  checklistItemId: uuid("checklist_item_id").references(() => transactionChecklistItems.id, { onDelete: "restrict" }),
+  removedAt: timestamp("removed_at", { withTimezone: true }),
+}, t => [
+  unique("transaction_closing_documents_file_key").on(t.transactionId, t.id),
+  check("transaction_closing_documents_title_check", sql`char_length(btrim(${t.title})) between 1 and 120`),
+]);
+
+export const transactionClosingDocumentVersions = pgTable("transaction_closing_document_versions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  documentId: uuid("document_id").notNull().references(() => transactionClosingDocuments.id, { onDelete: "restrict" }),
+  versionNumber: integer("version_number").notNull(),
+  storagePath: text("storage_path").notNull().unique("transaction_closing_document_versions_storage_path_key"),
+  filename: text("filename").notNull(),
+  contentType: text("content_type").$type<"application/pdf" | "image/jpeg" | "image/png">().notNull().default("application/pdf"),
+  sizeBytes: integer("size_bytes").notNull(),
+  sha256: text("sha256").notNull(),
+  uploadedByUserId: uuid("uploaded_by_user_id").references(() => dashboardUsers.id, { onDelete: "restrict" }),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  unique("transaction_closing_document_versions_order_key").on(t.documentId, t.versionNumber),
+  unique("transaction_closing_document_versions_document_key").on(t.documentId, t.id),
+  check("transaction_closing_document_versions_values_check", sql`${t.versionNumber} between 1 and 50
+    and char_length(${t.filename}) between 1 and 180 and ${t.contentType} in ('application/pdf','image/jpeg','image/png')
+    and ${t.sizeBytes} between 1 and 4194304 and ${t.sha256} ~ '^[0-9a-f]{64}$'
+    and ${t.storagePath} ~ '^transaction-files/[0-9a-f-]{36}/[0-9a-f-]{36}\\.(pdf|jpg|png)$'`),
+]);
+
+export const transactionClosingReviewDocuments = pgTable("transaction_closing_review_documents", {
+  transactionId: uuid("transaction_id").notNull(),
+  reviewId: uuid("review_id").notNull(),
+  documentId: uuid("document_id").notNull(),
+  versionId: uuid("version_id").notNull(),
+  returned: boolean("returned").notNull().default(false),
+}, t => [
+  primaryKey({ name: "transaction_closing_review_documents_pkey", columns: [t.reviewId, t.documentId] }),
+  foreignKey({ name: "transaction_closing_review_documents_review_fk", columns: [t.transactionId, t.reviewId], foreignColumns: [transactionClosingReviews.transactionId, transactionClosingReviews.id] }).onDelete("restrict"),
+  foreignKey({ name: "transaction_closing_review_documents_document_fk", columns: [t.transactionId, t.documentId], foreignColumns: [transactionClosingDocuments.transactionId, transactionClosingDocuments.id] }).onDelete("restrict"),
+  foreignKey({ name: "transaction_closing_review_documents_version_fk", columns: [t.documentId, t.versionId], foreignColumns: [transactionClosingDocumentVersions.documentId, transactionClosingDocumentVersions.id] }).onDelete("restrict"),
+  index("transaction_closing_review_documents_file_idx").on(t.transactionId, t.versionId),
+]);

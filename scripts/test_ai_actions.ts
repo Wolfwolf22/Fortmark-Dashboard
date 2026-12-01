@@ -46,6 +46,7 @@ import {
 } from "../lib/ai/actions/followup.ts";
 import { ACTION_TTL_MS, TERMINAL_ACTION_STATUSES } from "../lib/ai/actions/contract.ts";
 import type { ContactRow } from "../lib/db/schema.ts";
+import { canWrite } from "../lib/contacts/domain.ts";
 
 let passed = 0;
 const failures: string[] = [];
@@ -257,6 +258,8 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
     prepareBlock.indexOf("checkFollowUpDay") < prepareBlock.indexOf("insertOrReusePending("));
   check("preparing writes nothing when the contact is not visible",
     prepareBlock.indexOf("visibleTo(actor)") < prepareBlock.indexOf("insertOrReusePending("));
+  check("follow-up preparation checks manual write permission before proposing",
+    prepareBlock.indexOf("if (!canWrite(actor, row))") > 0 && prepareBlock.indexOf("if (!canWrite(actor, row))") < prepareBlock.indexOf("const change = followUpChange"));
 }
 
 // =============================================================================
@@ -393,6 +396,8 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
     /expiresAt\} > \$\{ctx\.now\}/.test(block));
   check("execution re-reads the contact under the visibility predicate",
     /from\(contacts\)[\s\S]{0,200}visibleTo\(actor\)/.test(block));
+  check("execution rechecks write permission before any action mutation",
+    block.indexOf("if (!canWrite(actor, contact))") > 0 && block.indexOf("if (!canWrite(actor, contact))") < block.indexOf("const fingerprint"));
   check("execution recomputes the fingerprint and refuses a stale action",
     /fingerprint !== claimed\.expectedFingerprint/.test(block) &&
       /followUpFingerprint\(contact\)/.test(block) &&
@@ -414,23 +419,25 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
 // =============================================================================
 {
   const service = code("lib/ai/actions/service.ts");
-  const batch = service.slice(service.indexOf("await db.batch(["), service.indexOf("} catch {", service.indexOf("await db.batch([")));
+  const batchAt = service.indexOf("await db.batch([");
+  const catchAt = service.indexOf("} catch", batchAt);
+  const batch = service.slice(batchAt, catchAt);
 
   check("the four writes are one batch, not four awaits",
     batch.includes("db.batch([") &&
       (batch.match(/\bawait\b/g) ?? []).length === 1);
-  check("the batch updates the contact", /update\(contacts\)[\s\S]{0,200}nextFollowUpAt: followUpAt/.test(batch));
+  check("the batch updates the contact through its pending-action guard", /update\(contacts\)[\s\S]{0,200}nextFollowUpAt: guardedLegacyFollowUpAt\(followUpAt\)/.test(batch));
   check("the batch records the CRM activity", /insert\(contactActivities\)/.test(batch));
   check("the batch writes the audit event", /insert\(auditEvents\)/.test(batch));
   check("the batch transitions the action to executed",
     /update\(aiPreparedActions\)[\s\S]{0,160}status: "executed"/.test(batch));
 
   // If the transaction rolls back, nothing may claim otherwise.
-  const after = service.slice(service.indexOf("await db.batch(["));
-  check("a rolled-back batch marks the action failed, never executed",
-    /catch \{[\s\S]{0,400}release\(db, actionId, "failed"/.test(after));
+  const after = service.slice(catchAt, service.indexOf("async function executeStageChange", catchAt));
+  check("a rolled-back batch marks a pending-action race stale and other failures failed",
+    after.includes("isPendingNextActionConflict(error)") && after.includes('release(db, actionId, "stale", "stale")') && after.includes('release(db, actionId, "failed", "unavailable")'));
   check("a rolled-back batch reports failure to the caller",
-    /catch \{[\s\S]{0,500}return \{ ok: false, reason: "unavailable" \}/.test(after));
+    after.includes("catch (error)") && after.includes('return { ok: false, reason: "unavailable" }'));
 }
 
 // =============================================================================
@@ -787,7 +794,8 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
   check("preparation asks the domain whether the move is legal",
     /planStageChange\(/.test(prepareBlock));
   check("preparation derives the current stage from the row, never from input",
-    !/fromStage:\s*input\./.test(prepareBlock) && /expectedFingerprint = stageFingerprint\(row\)/.test(prepareBlock));
+    !/fromStage:\s*input\./.test(prepareBlock) && /expectedFingerprint = stageFingerprint\(row\)/.test(prepareBlock) &&
+      prepareBlock.includes("expectedStage: row.stage") && prepareBlock.includes('planned.reason === "conflict"'));
   check("preparation writes only the proposal row",
     /insertOrReusePending\(/.test(prepareBlock) &&
       !/update\(contacts\)/.test(prepareBlock) &&
@@ -805,8 +813,9 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
       /status: "executed"/.test(execBlock));
   check("execution does not duplicate the transition logic",
     !/canTransition/.test(execBlock) && !/insert\(contactActivities\)/.test(execBlock));
-  check("a rolled-back stage change marks the action failed, never executed",
-    /catch \{[\s\S]{0,300}release\(db, claimed\.id, "failed"/.test(execBlock));
+  check("a rolled-back stage change marks stale races distinctly and other failures as failed",
+    /catch \(error\)/.test(execBlock) && execBlock.includes("error instanceof StageChangeConflict") &&
+      execBlock.includes('release(db, claimed.id, "stale", "stale")') && execBlock.includes('release(db, claimed.id, "failed", "unavailable")'));
   check("each action type recomputes its own fingerprint",
     /claimed\.actionType === STAGE_ACTION_TYPE[\s\S]{0,120}stageFingerprint\(contact\)[\s\S]{0,80}followUpFingerprint\(contact\)/.test(service));
 
@@ -859,12 +868,10 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
   check("the stage path swallows nothing",
     !/catch \{/.test(stagePath.slice(0, stagePath.indexOf("export async function changeStage"))) &&
       !/must never break the write it describes/.test(stagePath));
-  check("the only remaining swallow is createContact's, which F2-C does not touch",
-    (raw.match(/History must never break the write it describes/g) ?? []).length === 1 &&
-      raw.indexOf("History must never break the write it describes") <
-        raw.indexOf("export async function planStageChange"));
+  check("no contact writer treats required history as best-effort",
+    !/History must never break the write it describes|Auditing must never break the write it describes/.test(raw));
   check("a failed stage change reports failure rather than partial success",
-    /catch \{[\s\S]{0,120}reason: "unavailable"/.test(manual));
+    manual.includes("error instanceof StageChangeConflict") && manual.includes('reason: "conflict"') && manual.includes('reason: "unavailable"'));
 
   // §5 — mechanism is additive; a manual change records what it always did.
   check("a manual change records no mechanism",
@@ -1021,6 +1028,10 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
 
 {
   const svc = readFileSync("lib/ai/actions/service.ts", "utf8");
+  const ownContact = { brokerageKey: "fortmark", assignedAgentUserId: "22222222-2222-4222-8222-222222222222" };
+  check("AI's shared write rule refuses a member's own contact and permits its agent owner",
+    !canWrite({ userId: ownContact.assignedAgentUserId, role: "member", brokerageKey: "fortmark" }, ownContact) &&
+      canWrite({ userId: ownContact.assignedAgentUserId, role: "agent", brokerageKey: "fortmark" }, ownContact));
   check("a malformed action id is not found before any query, on read, cancel and execute",
     (svc.match(/if \(!isRecordId\(actionId\)\) return \{ ok: false, reason: "not_found" \}/g) ?? []).length === 3);
 }

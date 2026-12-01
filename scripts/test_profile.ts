@@ -1192,17 +1192,16 @@ const ALLOWED_ENV = {
     /prefers-reduced-motion: reduce[\s\S]{0,120}animation-duration: 0\.01ms/.test(css));
   check("the hero's summary reads the real attention queue, nothing generated",
     hero.includes("metrics.attention") && !/Math\.random|faker|sample/i.test(hero));
-  check("an empty queue says so plainly", hero.includes("Nothing requires immediate attention."));
+  check("an empty queue describes scheduled work without claiming deal health", hero.includes("No scheduled items due"));
   check("due phrases are exact", dueText(-3) === "3 days overdue" && dueText(-1) === "1 day overdue" &&
     dueText(0) === "Due today" && dueText(1) === "Due tomorrow" && dueText(5) === "Due in 5 days");
 }
 
 // --- Theme contrast, computed rather than asserted by class ---------------
 //
-// The card derives its metadata colours from `--foreground` at reduced opacity
-// instead of `--muted-foreground`. This checks that the choice actually pays:
-// ratios are computed from the committed CSS variables, for both themes, so a
-// future token edit that quietly drops a label under AA fails here.
+// Shared secondary ink and profile-specific foreground treatments must both
+// remain readable. Ratios are computed from the committed CSS variables, for
+// both themes, so a future token edit that drops a label under AA fails here.
 {
   const css = readFileSync("app/globals.css", "utf8");
 
@@ -1247,25 +1246,24 @@ const ALLOWED_ENV = {
   const darkFg = readVar(".dark", "foreground");
   const darkCard = readVar(".dark", "card");
   const mutedLight = readVar(":root", "muted-foreground");
+  const mutedDark = readVar(".dark", "muted-foreground");
 
   const parsed =
     lightFg !== null && lightCard !== null && darkFg !== null &&
-    darkCard !== null && mutedLight !== null;
+    darkCard !== null && mutedLight !== null && mutedDark !== null;
   check("theme tokens parsed from globals.css", parsed);
 
   if (parsed) {
     check("light card is white, light text is black", lightFg === 0 && lightCard === 1);
     check("dark card is near-black, dark text is white", darkFg === 1 && darkCard > 0 && darkCard < 0.2);
 
-    // The reason the change was needed: the shared muted token is identical in
-    // both themes and lands under AA on a white card.
     check(
-      "muted-foreground really is below AA on a light card",
-      contrast(mutedLight, lightCard, 1) < 4.5
+      "shared secondary ink clears AA on a light card",
+      contrast(mutedLight, lightCard, 1) >= 4.5
     );
     check(
-      "muted-foreground is the same value in both themes",
-      readVar(".dark", "muted-foreground") === mutedLight
+      "shared secondary ink clears AA on a dark card",
+      contrast(mutedDark, darkCard, 1) >= 4.5
     );
 
     // Light mode — labels at /70, honest-absence text at /55.
@@ -1278,24 +1276,23 @@ const ALLOWED_ENV = {
     check('dark: "Not added" clears AA', contrast(darkFg, darkCard, 0.55) >= 4.5);
     check("dark: credential values clear AAA", contrast(darkFg, darkCard, 1) >= 7);
 
-    // Both themes improve, which is why the card needs no theme-specific rule.
+    // Credential emphasis stays stronger than ordinary secondary ink.
     check(
-      "both themes improve on the shared muted token",
+      "credential labels retain emphasis over shared secondary ink",
       contrast(lightFg, lightCard, 0.7) > contrast(mutedLight, lightCard, 1) &&
-        contrast(darkFg, darkCard, 0.7) > contrast(mutedLight, darkCard, 1)
+        contrast(darkFg, darkCard, 0.7) > contrast(mutedDark, darkCard, 1)
     );
 
     // Non-text contrast for control boundaries (WCAG 1.4.11, 3:1).
     //
-    // `--input` measures 1.28:1 on a white card and 1.38:1 on the dark one,
-    // which is why the outlined button vanished. Every control boundary on the
-    // card now sits at `foreground/45`.
+    // Shared field boundaries and the profile's foreground/45 treatment both
+    // need 3:1, so an accessible local override cannot hide a broken token.
     const inputLight = readVar(":root", "input");
     const inputDark = readVar(".dark", "input");
     if (inputLight !== null && inputDark !== null) {
       check(
-        "the previous --input border really was below the 3:1 threshold",
-        contrast(inputLight, lightCard, 1) < 3 && contrast(inputDark, darkCard, 1) < 3
+        "shared input borders clear 3:1 in both themes",
+        contrast(inputLight, lightCard, 1) >= 3 && contrast(inputDark, darkCard, 1) >= 3
       );
     }
 
@@ -3115,8 +3112,7 @@ const ALLOWED_ENV = {
   // runs — so `/brand/…` resolved against the portal zone and 404ed.
   // The rail is gone; the top bar (always black) carries the white marks.
   check("the top bar resolves brand assets through assetPath",
-    railSrc.includes('assetPath("/brand/fortmark-logomark-white.png")') &&
-      railSrc.includes('assetPath("/brand/fortmark-wordmark-white.png")'));
+    railSrc.includes('assetPath("/brand/fortmark-logomark-white.png")'));
   check("no brand asset is referenced without the basePath helper",
     !/src="\/brand\//.test(railSrc));
   check("the favicon is basePath-prefixed too",
@@ -3129,37 +3125,12 @@ const ALLOWED_ENV = {
   check("assetPath leaves absolute URLs alone",
     assetPath("https://cdn.example.com/a.png") === "https://cdn.example.com/a.png");
 
-  // The wordmark is the real asset, not letterforms in a display font.
-  check("the top bar renders the official wordmark asset",
-    railSrc.includes("fortmark-wordmark-white.png"));
-  check("the top bar never renders the brand as plain text",
-    !/>FORTMARK</.test(railSrc));
-  // Sizing is derived from each asset's INK, not its canvas.
-  //
-  // The logomark (1568x700) has no padding, so canvas height == type height.
-  // The wordmark (1756x512) carries 94px of transparent padding on all sides,
-  // so its visible type is only 1568x324 — 63% of the canvas. Sizing both by
-  // canvas rendered ~10px of type beside a 20px mark, which read as a caption.
-  // The wordmark box is therefore intentionally TALLER than the mark.
-  check("the logomark keeps its true 2.24:1 ratio",
-    railSrc.includes("width={45}") && railSrc.includes("height={20}"));
-  check("the wordmark keeps its true 3.43:1 ratio",
-    railSrc.includes("width={110}") && railSrc.includes("height={32}"));
-  {
-    // The arithmetic that makes them match, asserted rather than trusted.
-    const markInk = 20;                      // 20px canvas, no padding
-    const wordInk = 32 * (324 / 512);        // 32px canvas, 324/512 is ink
-    check("wordmark type height matches the mark height within 1px",
-      Math.abs(wordInk - markInk) <= 1);
-    check("the logomark width follows its ratio",
-      Math.abs(45 - 20 * (1568 / 700)) <= 1);
-    check("the wordmark width follows its ratio",
-      Math.abs(110 - 32 * (1756 / 512)) <= 1);
-    // The phone bar shows the mark alone; from sm the wordmark alone.
-    check("the wordmark fits the bar's brand slot", 110 <= 200);
-  }
-  check("the wordmark box is taller than the mark to compensate for padding",
-    railSrc.includes("h-8 w-auto") && railSrc.includes("h-5 w-auto"));
+  // Crisp self-hosted brand type on desktop; the official compact mark on phones.
+  check("the top bar renders crisp FortMark brand type", railSrc.includes('className="fm-wordmark hidden sm:inline-flex">FORTMARK</span>'));
+  check("brand type uses the existing self-hosted Archivo Black font", readFileSync("app/globals.css","utf8").includes("font-family: var(--font-archivo-black), Arial, sans-serif"));
+  check("the official phone logomark keeps its true 2.24:1 ratio", railSrc.includes("fortmark-logomark-white.png") && railSrc.includes("width={45}") && railSrc.includes("height={20}"));
+  check("desktop and phone branding are mutually exclusive", railSrc.includes("h-5 w-auto sm:hidden") && railSrc.includes("hidden sm:inline-flex"));
+  check("the wordmark retains its understated underline", readFileSync("app/globals.css","utf8").includes(".fm-wordmark::after"));
   check("brand images are not stretched by a square box",
     !/width=\{28\}[\s\S]{0,40}height=\{28\}/.test(railSrc));
   // The bar is black in both themes, so it carries only the white marks —
@@ -3168,7 +3139,7 @@ const ALLOWED_ENV = {
     railSrc.includes('className="dark sticky top-0') && !railSrc.includes("-black.png"));
   check("the brand link keeps a single accessible name",
     railSrc.includes('aria-label="FortMark home"') &&
-      (railSrc.match(/alt=""/g) ?? []).length >= 2);
+      railSrc.includes('alt=""') && railSrc.includes('<span aria-hidden="true" className="fm-wordmark'));
   check("the brand link has a visible focus state",
     railSrc.includes("focus-visible:ring-2"));
 

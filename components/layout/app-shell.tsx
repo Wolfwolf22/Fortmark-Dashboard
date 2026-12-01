@@ -11,6 +11,7 @@
  * the page inside `<PageTransition>` changes.
  */
 import * as React from "react";
+import { CreationCapabilitiesProvider,NO_CREATION_CAPABILITIES,type CreationCapabilities } from "./creation-capabilities";
 import { usePathname } from "next/navigation";
 import { pageTitleFor } from "@/components/layout/nav-items";
 import { TopBar } from "@/components/layout/top-bar";
@@ -42,23 +43,25 @@ function PageHeading() {
 export function AppShell({
   user,
   profile,
+  creationCapabilities=NO_CREATION_CAPABILITIES,
   children,
 }: {
   user: PublicSessionUser;
   profile: ShellProfile;
+  creationCapabilities?:CreationCapabilities;
   children: React.ReactNode;
 }) {
   return (
-    <SessionUserProvider user={user}>
+    <SessionUserProvider user={user}><CreationCapabilitiesProvider value={creationCapabilities}>
       <div className="flex min-h-screen flex-col">
         <TopBar profile={profile} />
         {/* Wide but bounded: dense at 1440, never stretched on ultrawide. */}
-        <main className="mx-auto flex min-h-0 w-full max-w-[1520px] flex-1 flex-col px-4 py-5 md:px-6 md:py-6">
+        <main className="mx-auto flex min-h-0 min-w-0 w-full max-w-[1520px] flex-1 flex-col overflow-x-clip px-4 py-5 md:px-6 md:py-6">
           <PageHeading />
           <PageTransition>{children}</PageTransition>
         </main>
         <CommandPalette />
       </div>
-    </SessionUserProvider>
+    </CreationCapabilitiesProvider></SessionUserProvider>
   );
 }

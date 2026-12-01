@@ -14,9 +14,9 @@
  * brokerage outside Eastern time joins, this constant is the one thing that
  * becomes a per-brokerage setting.
  *
- * Only the follow-up path uses it. Metric windows and transaction deadlines
- * still reason in UTC days (`window.ts`); moving those is a separate,
- * deliberate change with its own tests.
+ * Follow-ups, showings and transaction deadline attention use this business
+ * day. Reporting month windows retain their explicit UTC-day definition
+ * (`window.ts`), separate from operational due-today decisions.
  *
  * Pure and dependency-free (`Intl` only), so tests can pin instants on either
  * side of a day boundary and of a daylight-saving change.
@@ -26,6 +26,15 @@
 export const BUSINESS_TIME_ZONE = "America/New_York";
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A calendar day, `YYYY-MM-DD`, as "Oct 29" without a viewer-timezone shift. */
+export function formatCalendarDayShort(day: string): string {
+  return new Date(`${day}T00:00:00.000Z`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
 
 /** Wall-clock parts of an instant in a timezone. */
 function zonedParts(at: Date, timeZone: string) {
@@ -63,7 +72,10 @@ export function isCalendarDay(day: string): boolean {
   const m = DAY.exec(day);
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (y === 0) return false;
+  // Date.UTC uses 1900 through 1999 for numeric years 0 through 99.
+  const t = new Date(0);
+  t.setUTCFullYear(y, mo - 1, d);
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d;
 }
 

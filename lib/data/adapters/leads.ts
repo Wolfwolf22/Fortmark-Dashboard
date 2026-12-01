@@ -15,7 +15,6 @@ import {
   markSampleLeadContacted,
   setSampleLeadFollowUp,
   listSampleLeads,
-  updateSampleLeadStage,
   type LeadFilters,
 } from "../sample-leads";
 import { bumpDataVersion } from "../store";
@@ -29,6 +28,16 @@ import type { NoteView } from "../../contacts/notes.ts";
 import type { CreateNeedInput, NeedView, UpdateNeedInput } from "../../contacts/needs.ts";
 import type { LinkedTransaction } from "../../contacts/linked.ts";
 import type { Birthday } from "../../contacts/birthday.ts";
+import type { NextActionInput } from "../../contacts/next-action.ts";
+import type {ContactEngagementState,EngagementUploadInput,EngagementRemoveInput,ContactLifecycleInput}from"../../contacts/engagement.ts";
+import type {ContactLifecycleState,DeletedContactsPage}from"../../contacts/lifecycle-service.ts";
+import type { ImportCommitInput, ImportPreview, ImportPreviewInput, ImportResult } from "../../contacts/import.ts";
+import type { DuplicateSuggestionsPage } from "../../contacts/duplicates.ts";
+import type { ContactMergeInput, ContactMergeResult, MergeReview } from "../../contacts/merge.ts";
+import type { AddPropertyInput, PropertyLookup, PropertyPage, PropertyView } from "../../contacts/properties.ts";
+import type { AssociatePropertyListInput, SharePropertyListInput, PropertyListSharing, PropertyListShareUser, CreatePropertyListInput, PropertyListsPage, PropertyListView, RenamePropertyListInput } from "../../contacts/property-lists.ts";
+import type { PropertyResearchInput, PropertyReviewFilter, PropertySort, PropertyTransferInput, PropertyTransferResult } from "../../contacts/property-research.ts";
+import { HISTORY_PAGE_SIZE, type HistoryPage } from "../../contacts/history.ts";
 
 export type { LeadFilters };
 
@@ -145,6 +154,50 @@ export async function getLead(id: string): Promise<Lead | undefined> {
   }
 }
 
+/** Only people who can already read the contact may own its next action. */
+export async function getNextActionAssignees(id: string): Promise<{ id: string; name: string }[]> {
+  if ((await getLeadSource()) === "sample") return [];
+  const { items } = await request<{ items: { id: string; name: string }[] }>(`/api/contacts/${encodeURIComponent(id)}/next-action`);
+  return items;
+}
+
+/** Never retry a mutation: an unanswered request may have committed. */
+export async function updateNextAction(id: string, input: NextActionInput): Promise<Lead | undefined> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try {
+    const { contact } = await request<{ contact: Lead }>(`/api/contacts/${encodeURIComponent(id)}/next-action`, {
+      method: "POST", body: JSON.stringify(input),
+    });
+    return contact;
+  } finally {
+    bumpDataVersion();
+  }
+}
+
+export async function previewContactImport(input: ImportPreviewInput): Promise<ImportPreview> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request<ImportPreview>("/api/contacts/import/preview", { method: "POST", body: JSON.stringify(input) }, { read: true });
+}
+export async function commitContactImport(input: ImportCommitInput): Promise<ImportResult> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return await request<ImportResult>("/api/contacts/import", { method: "POST", body: JSON.stringify(input) }); }
+  finally { bumpDataVersion(); }
+}
+export async function getContactDuplicates(cursor?: string): Promise<DuplicateSuggestionsPage> {
+  if ((await getLeadSource()) === "sample") return { pairs: [], scannedContacts: 0, totalContacts: 0, hasMore: false, nextCursor: null };
+  const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+  return request<DuplicateSuggestionsPage>(`/api/contacts/duplicates${query}`);
+}
+export async function getContactMergeReview(primaryId: string, duplicateId: string): Promise<MergeReview> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request<MergeReview>("/api/contacts/merge/review", { method: "POST", body: JSON.stringify({ primaryId, duplicateId }) }, { read: true });
+}
+export async function mergeContacts(input: ContactMergeInput): Promise<ContactMergeResult> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return await request<ContactMergeResult>("/api/contacts/merge", { method: "POST", body: JSON.stringify(input) }); }
+  finally { bumpDataVersion(); }
+}
+
 /**
  * A move the lifecycle refuses throws `invalid_transition`; never silent.
  * `engagementAcknowledged` records that the person confirmed the engagement notice
@@ -154,21 +207,28 @@ export async function getLead(id: string): Promise<Lead | undefined> {
 export async function updateLeadStage(
   id: string,
   stage: LeadStage,
-  options: { engagementAcknowledged?: boolean } = {}
+  options: { engagementAcknowledged?: boolean; expectedStage?: LeadStage;expectedUpdatedAt?:string } = {}
 ): Promise<Lead | undefined> {
   if ((await getLeadSource()) === "sample") {
-    await delay(150);
-    return updateSampleLeadStage(id, stage);
+    if(!getSampleLead(id))throw new LeadsError("not_found",404);
+    throw new LeadsError("sample_read_only",403);
   }
-  const { contact } = await request<{ contact: Lead }>(
-    `/api/contacts/${encodeURIComponent(id)}/stage`,
-    { method: "POST", body: JSON.stringify({ stage, ...(options.engagementAcknowledged ? { engagementAcknowledged: true } : {}) }) }
-  );
-  bumpDataVersion();
-  return contact;
+  try {
+    const { contact } = await request<{ contact: Lead }>(
+      `/api/contacts/${encodeURIComponent(id)}/stage`,
+      { method: "POST", body: JSON.stringify({ stage, ...(options.expectedStage ? { expectedStage: options.expectedStage } : {}),...(options.expectedUpdatedAt?{expectedUpdatedAt:options.expectedUpdatedAt}:{}), ...(options.engagementAcknowledged ? { engagementAcknowledged: true } : {}) }) }
+    );
+    return contact;
+  } finally {
+    // A lost response may follow a durable commit. Revalidate the table, Home
+    // counts and drawer together, while never retrying the write itself.
+    bumpDataVersion();
+  }
 }
 
 export interface QuickCreateLeadInput {
+  /** Stable for retries of one submitted contact; never shared between contacts. */
+  requestId?: string;
   name: string;
   email: string;
   phone: string;
@@ -199,6 +259,7 @@ export async function createLead(input: QuickCreateLeadInput): Promise<Lead> {
   const { contact } = await request<{ contact: Lead }>("/api/contacts", {
     method: "POST",
     body: JSON.stringify({
+      requestId: input.requestId ?? crypto.randomUUID(),
       firstName,
       lastName: rest.join(" ") || undefined,
       email: input.email.trim() || undefined,
@@ -228,7 +289,7 @@ export async function markContacted(id: string): Promise<Lead | undefined> {
   }
   const { contact } = await request<{ contact: Lead }>(
     `/api/contacts/${encodeURIComponent(id)}/activities`,
-    { method: "POST", body: JSON.stringify({ kind: "note", summary: "Marked contacted" }) }
+    { method: "POST", body: JSON.stringify({ kind: "note", summary: "Marked contacted", markContacted: true }) }
   );
   bumpDataVersion();
   return contact;
@@ -268,7 +329,7 @@ export async function logTouch(id: string, input: LogTouchInput): Promise<Lead |
   return contact;
 }
 
-export type FollowUpChange = { action: "schedule"; day: string } | { action: "complete" };
+export type FollowUpChange = ({ action: "schedule"; day: string } | { action: "complete" })&{expectedUpdatedAt?:string};
 
 /**
  * Schedule, reschedule or complete the follow-up WITHOUT logging a touch.
@@ -350,12 +411,16 @@ export async function getLeadSnapshot(): Promise<LeadSnapshot> {
 }
 
 export interface ContactEdit {
+  /** Revision observed before editing, required for stored contact writes. */
+  expectedUpdatedAt?: string;
   firstName?: string;
   lastName?: string;
   preferredName?: string;
   email?: string;
   phone?: string;
   company?: string;
+  about?: string;
+  personalDetails?: { label: string; value: string }[];
   source?: Lead["source"];
   notes?: string;
   /** A real month and day, or null to clear. Never a year. */
@@ -384,6 +449,23 @@ export async function getTimeline(id: string): Promise<TimelineItem[]> {
   return items;
 }
 
+export async function getTimelinePage(id: string, cursor?: string): Promise<HistoryPage<TimelineItem>> {
+  if ((await getLeadSource()) === "sample") return { items: [], nextCursor: null, hasMore: false };
+  const query = new URLSearchParams({ pageSize: String(HISTORY_PAGE_SIZE), ...(cursor ? { cursor } : {}) });
+  return request<HistoryPage<TimelineItem>>(`/api/contacts/${encodeURIComponent(id)}/timeline?${query}`);
+}
+export async function getTouchHistoryPage(id:string,cursor?:string):Promise<HistoryPage<TimelineItem>>{const q=new URLSearchParams({pageSize:String(HISTORY_PAGE_SIZE)});if(cursor)q.set("cursor",cursor);return request(`/api/contacts/${encodeURIComponent(id)}/touches?${q}`);}
+export async function getContactEngagement(id:string):Promise<ContactEngagementState>{return request(`/api/contacts/${encodeURIComponent(id)}/engagement`);}
+export async function getDeletedContacts(page=1):Promise<DeletedContactsPage>{if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);return request(`/api/contacts/deleted?page=${page}`);}
+export async function deleteContact(id:string,input:ContactLifecycleInput):Promise<ContactLifecycleState>{if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);try{return await request(`/api/contacts/${encodeURIComponent(id)}`,{method:"DELETE",body:JSON.stringify(input)});}finally{bumpDataVersion();}}
+export async function restoreContact(id:string,input:ContactLifecycleInput):Promise<ContactLifecycleState>{if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);try{return await request(`/api/contacts/${encodeURIComponent(id)}/restore`,{method:"POST",body:JSON.stringify(input)});}finally{bumpDataVersion();}}
+export async function uploadContactEngagement(id:string,input:EngagementUploadInput,file:File):Promise<ContactEngagementState>{
+ if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);const form=new FormData();form.set("file",file);form.set("requestId",input.requestId);form.set("expectedUpdatedAt",input.expectedUpdatedAt);form.set("expectedEngagementId",input.expectedEngagementId??"");form.set("expectedEngagementUpdatedAt",input.expectedEngagementUpdatedAt??"");
+ try{const result=await fetch(apiPath(`/api/contacts/${encodeURIComponent(id)}/engagement`),{method:"POST",body:form,credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});if(!result.ok){const body=await result.json().catch(()=>({}));throw new LeadsError(body.error??"engagement_unavailable",result.status);}return result.json();}finally{bumpDataVersion();}
+}
+export async function removeContactEngagement(id:string,input:EngagementRemoveInput):Promise<ContactEngagementState>{if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);try{return await request(`/api/contacts/${encodeURIComponent(id)}/engagement`,{method:"DELETE",body:JSON.stringify(input)});}finally{bumpDataVersion();}}
+export async function downloadContactEngagement(id:string,fileId:string):Promise<Blob>{if(await getLeadSource()!=="db")throw new LeadsError("not_found",404);const result=await fetch(apiPath(`/api/contacts/${encodeURIComponent(id)}/engagement/${encodeURIComponent(fileId)}`),{credentials:"same-origin",cache:"no-store"});if(!result.ok){const body=await result.json().catch(()=>({}));throw new LeadsError(body.error??"engagement_unavailable",result.status);}return result.blob();}
+
 // --- Contacts V3: notes, client needs, eligible contacts, linked deals ---------------------
 
 export type { NoteView, NeedView, LinkedTransaction };
@@ -393,6 +475,12 @@ export async function getNotes(id: string): Promise<NoteView[]> {
   if ((await getLeadSource()) === "sample") return [];
   const { items } = await request<{ items: NoteView[] }>(`/api/contacts/${encodeURIComponent(id)}/notes`);
   return items;
+}
+
+export async function getNotesPage(id: string, cursor?: string): Promise<HistoryPage<NoteView>> {
+  if ((await getLeadSource()) === "sample") return { items: [], nextCursor: null, hasMore: false };
+  const query = new URLSearchParams({ pageSize: String(HISTORY_PAGE_SIZE), ...(cursor ? { cursor } : {}) });
+  return request<HistoryPage<NoteView>>(`/api/contacts/${encodeURIComponent(id)}/notes?${query}`);
 }
 
 export async function addNote(id: string, body: string): Promise<NoteView> {
@@ -415,6 +503,12 @@ export async function getNeeds(id: string): Promise<NeedView[]> {
   if ((await getLeadSource()) === "sample") return [];
   const { items } = await request<{ items: NeedView[] }>(`/api/contacts/${encodeURIComponent(id)}/needs`);
   return items;
+}
+
+export async function getNeedsPage(id: string, cursor?: string): Promise<HistoryPage<NeedView>> {
+  if ((await getLeadSource()) === "sample") return { items: [], nextCursor: null, hasMore: false };
+  const query = new URLSearchParams({ pageSize: String(HISTORY_PAGE_SIZE), ...(cursor ? { cursor } : {}) });
+  return request<HistoryPage<NeedView>>(`/api/contacts/${encodeURIComponent(id)}/needs?${query}`);
 }
 
 export async function createNeed(id: string, input: CreateNeedInput): Promise<NeedView> {
@@ -454,4 +548,114 @@ export async function getLinkedTransactions(id: string): Promise<LinkedTransacti
   if ((await getLeadSource()) === "sample") return [];
   const { items } = await request<{ items: LinkedTransaction[] }>(`/api/contacts/${encodeURIComponent(id)}/transactions`);
   return items;
+}
+
+// --- A manually chosen property list for one contact -------------------------
+
+/** Saved entries remain in the response even when their current MLS read fails. */
+export async function getContactProperties(id: string, page = 1): Promise<PropertyPage> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request<PropertyPage>(`/api/contacts/${encodeURIComponent(id)}/properties?${new URLSearchParams({ page: String(page) })}`);
+}
+
+/** Exact MLS-number lookup is a read; its input stays in the POST body. */
+export async function lookupContactProperty(id: string, mlsNumber: string): Promise<PropertyLookup> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request<PropertyLookup>(`/api/contacts/${encodeURIComponent(id)}/properties/lookup`, {
+    method: "POST", body: JSON.stringify({ mlsNumber }),
+  }, { read: true });
+}
+
+/** Never retry a write automatically; the server makes explicit add retries idempotent. */
+export async function addContactProperty(id: string, input: AddPropertyInput): Promise<PropertyView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try {
+    const { property } = await request<{ property: PropertyView }>(`/api/contacts/${encodeURIComponent(id)}/properties`, {
+      method: "POST", body: JSON.stringify(input),
+    });
+    return property;
+  } finally { bumpDataVersion(); }
+}
+
+/** Soft removal changes this contact's list, never the MLS listing. */
+export async function removeContactProperty(id: string, propertyId: string): Promise<{ removed: true }> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try {
+    return await request<{ removed: true }>(`/api/contacts/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`, { method: "DELETE" });
+  } finally { bumpDataVersion(); }
+}
+
+// --- Named property lists, private to their creator --------------------------
+
+export async function getPropertyLists(query: { contactId?: string; page?: number; scope?: "owned" | "shared" | "all" } = {}): Promise<PropertyListsPage> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  const params = new URLSearchParams({ page: String(query.page ?? 1), ...(query.contactId ? { contactId: query.contactId } : {}), ...(query.scope ? { scope: query.scope } : {}) });
+  return request<PropertyListsPage>(`/api/property-lists?${params}`);
+}
+export async function createPropertyList(input: CreatePropertyListInput): Promise<PropertyListView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return (await request<{ list: PropertyListView }>("/api/property-lists", { method: "POST", body: JSON.stringify(input) })).list; }
+  finally { bumpDataVersion(); }
+}
+export async function getPropertyList(id: string): Promise<PropertyListView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return (await request<{ list: PropertyListView }>(`/api/property-lists/${encodeURIComponent(id)}`)).list;
+}
+export async function renamePropertyList(id: string, input: RenamePropertyListInput): Promise<PropertyListView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return (await request<{ list: PropertyListView }>(`/api/property-lists/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) })).list; }
+  finally { bumpDataVersion(); }
+}
+export async function associatePropertyList(id: string, input: AssociatePropertyListInput): Promise<PropertyListView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return (await request<{ list: PropertyListView }>(`/api/property-lists/${encodeURIComponent(id)}/association`, { method: "PATCH", body: JSON.stringify(input) })).list; } finally { bumpDataVersion(); }
+}
+export async function getPropertyListSharing(id: string): Promise<PropertyListSharing> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request(`/api/property-lists/${encodeURIComponent(id)}/sharing`);
+}
+export async function updatePropertyListSharing(id: string, input: SharePropertyListInput): Promise<PropertyListSharing> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return await request(`/api/property-lists/${encodeURIComponent(id)}/sharing`, { method: "PUT", body: JSON.stringify(input) }); } finally { bumpDataVersion(); }
+}
+export async function getPropertyListShareCandidates(page = 1): Promise<{ items: PropertyListShareUser[]; page: number; hasMore: boolean }> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request(`/api/property-lists/share-candidates?${new URLSearchParams({ page: String(page) })}`);
+}
+export async function getPropertyListSummary(id: string): Promise<import("../../contacts/property-list-summary").PropertyListSummary> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request(`/api/property-lists/${encodeURIComponent(id)}/summary`);
+}
+export async function getPropertyListProperties(id: string, page = 1, options: { reviewStatus?: PropertyReviewFilter; sort?: PropertySort } = {}): Promise<PropertyPage> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  const params = new URLSearchParams({ page: String(page), ...(options.reviewStatus ? { reviewStatus: options.reviewStatus } : {}), ...(options.sort ? { sort: options.sort } : {}) });
+  return request<PropertyPage>(`/api/property-lists/${encodeURIComponent(id)}/properties?${params}`);
+}
+export async function getPropertyListProperty(id: string, propertyId: string): Promise<PropertyView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return (await request<{ property: PropertyView }>(`/api/property-lists/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`)).property;
+}
+export async function updatePropertyResearch(id: string, propertyId: string, input: PropertyResearchInput): Promise<PropertyView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return (await request<{ property: PropertyView }>(`/api/property-lists/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`, { method: "PATCH", body: JSON.stringify(input) })).property; }
+  finally { bumpDataVersion(); }
+}
+export async function transferProperty(id: string, propertyId: string, input: PropertyTransferInput): Promise<PropertyTransferResult> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return await request<PropertyTransferResult>(`/api/property-lists/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}/transfer`, { method: "POST", body: JSON.stringify(input) }); }
+  finally { bumpDataVersion(); }
+}
+export async function lookupPropertyListProperty(id: string, mlsNumber: string): Promise<PropertyLookup> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  return request<PropertyLookup>(`/api/property-lists/${encodeURIComponent(id)}/lookup`, { method: "POST", body: JSON.stringify({ mlsNumber }) }, { read: true });
+}
+export async function addPropertyListProperty(id: string, input: AddPropertyInput): Promise<PropertyView> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return (await request<{ property: PropertyView }>(`/api/property-lists/${encodeURIComponent(id)}/properties`, { method: "POST", body: JSON.stringify(input) })).property; }
+  finally { bumpDataVersion(); }
+}
+export async function removePropertyListProperty(id: string, propertyId: string, expectedUpdatedAt?: string): Promise<{ removed: true }> {
+  if ((await getLeadSource()) === "sample") throw new LeadsError("sample_read_only", 403);
+  try { return await request<{ removed: true }>(`/api/property-lists/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`, { method: "DELETE", ...(expectedUpdatedAt ? { body: JSON.stringify({ expectedUpdatedAt }) } : {}) }); }
+  finally { bumpDataVersion(); }
 }

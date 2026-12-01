@@ -99,6 +99,181 @@
       "when": 1790743179789,
       "tag": "0013_contact_needs",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1791260000000,
+      "tag": "0014_personal_workspaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1793232000000,
+      "tag": "0015_contact_create_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793232000001,
+      "tag": "0016_contact_details_and_need_other",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1793322000000,
+      "tag": "0017_contact_next_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1793408400000,
+      "tag": "0018_contact_import_merge",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1793494800000,
+      "tag": "0019_contact_properties",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1793581200000,
+      "tag": "0020_property_lists",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1793667600000,
+      "tag": "0021_property_research_transfer",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1793754000000,
+      "tag": "0022_showings",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1793840400000,
+      "tag": "0023_saved_showing_tours",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1793926800000,
+      "tag": "0024_transaction_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1794013200000,
+      "tag": "0025_transaction_checklists",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1794016800000,
+      "tag": "0026_transaction_files_and_vendors",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1794020400000,
+      "tag": "0027_transaction_vendor_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1794024000000,
+      "tag": "0028_transaction_mls_and_tours",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1794027600000,
+      "tag": "0029_gc_transactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1794031200000,
+      "tag": "0030_personal_calendar_labels",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1794031200001,
+      "tag": "0031_contact_engagement_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1794031200002,
+      "tag": "0032_transaction_workflow_controls",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1794031200003,
+      "tag": "0033_property_list_sharing",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1794031200004,
+      "tag": "0034_listing_checklist_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1794031200005,
+      "tag": "0035_transaction_closing_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1794031200006,
+      "tag": "0036_buyer_checklist_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1794031200007,
+      "tag": "0037_transaction_document_center",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1794031200008,
+      "tag": "0038_checklist_document_center",
+      "breakpoints": true
     }
   ]
 }
