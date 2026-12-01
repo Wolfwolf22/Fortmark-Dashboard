@@ -173,7 +173,9 @@ export default function ListingsPage() {
       url.searchParams
     ).toString();
     if (url.href !== window.location.href) window.history.replaceState(null, "", url);
-    rememberListingsHref(url.pathname + url.search);
+    // Unprefixed, as <Link> expects: `url.pathname` carries the `/dashboard`
+    // basePath, which the detail page's return-link check would refuse.
+    rememberListingsHref(`/listings${url.search}`);
   }, [scope, filterState, debouncedQuery, view, page, sortKey, sortDirection]);
 
   // Sorting and paging are resolved by the source, so both are part of the

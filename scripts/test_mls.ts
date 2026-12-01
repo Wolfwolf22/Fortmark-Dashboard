@@ -643,6 +643,8 @@ try {
     const detail = readFileSync("app/(app)/listings/[id]/page.tsx", "utf8");
     check("the listings screen restores filters, sort, page and view from the URL and writes them back",
       index.includes("readListingUrlState(params)") && /writeListingUrlState\([\s\S]{0,200}view, page, sortKey, sortDirection/.test(index) && index.includes("rememberListingsHref("));
+    check("the remembered index URL is unprefixed, so the /dashboard basePath never makes the return link fall back",
+      index.includes("rememberListingsHref(`/listings${url.search}`)") && !index.includes("rememberListingsHref(url.pathname"));
     check("Back to listings returns to the index as it was left, never a bare /listings",
       detail.includes("listingsReturnHref()") && !detail.includes('href="/listings"'));
     check("listing dates are shown as calendar days, not in the viewer's timezone",
