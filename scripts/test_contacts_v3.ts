@@ -20,7 +20,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, SQL } from "drizzle-orm";
 import { createLocalContactDb } from "./helpers/contact-test-db.ts";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Actor } from "../lib/auth/actor.ts";
@@ -184,6 +184,8 @@ const NOW = new Date("2026-09-30T14:42:00.000Z");
 const CID = "5b8f6a1e-3c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const NOTE_ID = "9a9a9a9a-1111-4111-8111-aaaaaaaaaaaa";
 const NEED_ID = "8b8b8b8b-2222-4222-8222-bbbbbbbbbbbb";
+/** needRow()'s revision, as an opened form carries it. */
+const NEED_REV = "2026-09-01T00:00:00.000Z";
 
 type Applied = { table: unknown; kind: "insert" | "update"; values: Record<string, unknown> };
 type Stmt = { table: unknown; kind: "insert" | "update"; values: Record<string, unknown>; run: () => void };
@@ -208,7 +210,8 @@ function memory(tables: Map<unknown, Record<string, unknown>[]>, failOn?: unknow
       table, kind, values,
       run() {
         if (failOn !== undefined && table === failOn) throw new Error("simulated write failure");
-        if (kind === "update") Object.assign((tables.get(table) ?? [])[0] ?? {}, values);
+        // A SQL expression (a guarded revision) is the database's to evaluate; the row keeps its value.
+        if (kind === "update") Object.assign((tables.get(table) ?? [])[0] ?? {}, Object.fromEntries(Object.entries(values).filter(([, v]) => !(v instanceof SQL))));
         else tables.set(table, [...(tables.get(table) ?? []), { ...values }]);
         applied.push({ table, kind, values });
       },
@@ -405,39 +408,41 @@ const ROLES: [string, Actor][] = [["agent (owner)", AGENT], ["admin", ADMIN], ["
 
   // Update
   const up = ctxFor(AGENT, world([[contactNeeds, [needRow()]]]));
-  const edited = await updateNeed(up.ctx, CID, NEED_ID, { areas: ["Aventura"], minBeds: 3 }, NOW);
+  const edited = await updateNeed(up.ctx, CID, NEED_ID, { areas: ["Aventura"], minBeds: 3, expectedUpdatedAt: NEED_REV }, NOW);
   check("needs update: the owner edits", edited.ok && edited.value.changed.join() === "areas,minBeds" && edited.value.need.areas.join() === "Aventura");
   const ea = audits(up.m)[0];
   check("needs update: the audit names FIELDS, never values", ea.eventType === "contact_need_updated" && ea.safeMetadata.fields instanceof Array && (ea.safeMetadata.fields as string[]).join() === "areas,minBeds" && Object.keys(ea.safeMetadata).sort().join() === "contactId,fields,mechanism,needId" && !JSON.stringify(ea).match(/Aventura|Brickell|\b3\b.*beds/));
   check("needs update: it writes the updater and time", (up.m.applied.find((w) => w.table === contactNeeds)!.values as Record<string, unknown>).updatedByUserId === AGENT.userId);
   for (const status of ["paused", "fulfilled", "archived"] as const) {
     const w = ctxFor(AGENT, world([[contactNeeds, [needRow()]]]));
-    const r = await updateNeed(w.ctx, CID, NEED_ID, { status }, NOW);
+    const r = await updateNeed(w.ctx, CID, NEED_ID, { status, expectedUpdatedAt: NEED_REV }, NOW);
     const sa = audits(w.m);
     check(`needs status: active → ${status}`, r.ok && r.value.need.status === status && sa.length === 1 && sa[0].eventType === "contact_need_status_changed" && sa[0].safeMetadata.from === "active" && sa[0].safeMetadata.to === status);
     check(`needs status: ${status} — the audit still holds no values`, !JSON.stringify(sa).match(NEED_TEXT));
   }
   const both = ctxFor(AGENT, world([[contactNeeds, [needRow()]]]));
-  await updateNeed(both.ctx, CID, NEED_ID, { status: "paused", areas: ["Miami"] }, NOW);
+  await updateNeed(both.ctx, CID, NEED_ID, { status: "paused", areas: ["Miami"], expectedUpdatedAt: NEED_REV }, NOW);
   check("needs status: a status change together with an edit writes both events, one batch", audits(both.m).map((x) => x.eventType).join() === "contact_need_updated,contact_need_status_changed" && both.m.batches() === 1);
   const noop = ctxFor(AGENT, world([[contactNeeds, [needRow()]]]));
-  const nr = await updateNeed(noop.ctx, CID, NEED_ID, { areas: ["Brickell"], status: "active" }, NOW);
+  const nr = await updateNeed(noop.ctx, CID, NEED_ID, { areas: ["Brickell"], status: "active", expectedUpdatedAt: NEED_REV }, NOW);
   check("needs update: saving unchanged values succeeds and writes nothing", nr.ok && nr.value.changed.length === 0 && noop.m.applied.length === 0 && noop.m.batches() === 0);
   const reopen = ctxFor(AGENT, world([[contactNeeds, [needRow({ status: "paused" })]]]));
-  check("needs status: a paused need can be reactivated", (await updateNeed(reopen.ctx, CID, NEED_ID, { status: "active" }, NOW)).ok);
-  check("needs update: a maximum below the stored minimum is refused and writes nothing", await (async () => { const w = ctxFor(AGENT, world([[contactNeeds, [needRow()]]])); const r = await updateNeed(w.ctx, CID, NEED_ID, { priceMaxCents: 100 }, NOW); return !r.ok && r.reason === "invalid_need" && w.m.applied.length === 0; })());
+  check("needs status: a paused need can be reactivated", (await updateNeed(reopen.ctx, CID, NEED_ID, { status: "active", expectedUpdatedAt: NEED_REV }, NOW)).ok);
+  check("needs update: a maximum below the stored minimum is refused and writes nothing", await (async () => { const w = ctxFor(AGENT, world([[contactNeeds, [needRow()]]])); const r = await updateNeed(w.ctx, CID, NEED_ID, { priceMaxCents: 100, expectedUpdatedAt: NEED_REV }, NOW); return !r.ok && r.reason === "invalid_need" && w.m.applied.length === 0; })());
+  check("needs update: a stale revision is a conflict and writes nothing", await (async () => { const w = ctxFor(AGENT, world([[contactNeeds, [needRow({ updatedAt: new Date("2026-09-02T00:00:00Z") })]]])); const r = await updateNeed(w.ctx, CID, NEED_ID, { areas: ["Brickell"], minBeds: 4, expectedUpdatedAt: NEED_REV }, NOW); return !r.ok && r.reason === "conflict" && w.m.applied.length === 0 && w.m.batches() === 0; })());
+  check("needs update: a save without its revision is refused", await (async () => { const w = ctxFor(AGENT, world([[contactNeeds, [needRow()]]])); const r = await updateNeed(w.ctx, CID, NEED_ID, { minBeds: 4 }, NOW); return !r.ok && r.reason === "invalid_revision" && w.m.applied.length === 0; })());
   check("needs update: an unknown field is refused", await (async () => { const w = ctxFor(AGENT, world([[contactNeeds, [needRow()]]])); const r = await updateNeed(w.ctx, CID, NEED_ID, { contactId: "x" }, NOW); return !r.ok && r.reason === "invalid_need" && w.m.applied.length === 0; })());
   check("needs update: a need that is not there, or a bad id, is not found", await (async () => { const a1 = await updateNeed(ctxFor(AGENT, world()).ctx, CID, NEED_ID, { status: "paused" }, NOW); const a2 = await updateNeed(ctxFor(AGENT, world([[contactNeeds, [needRow()]]])).ctx, CID, "nope", { status: "paused" }, NOW); return !a1.ok && a1.reason === "not_found" && !a2.ok && a2.reason === "not_found"; })());
   const ur: Record<string, { reason?: string; n: number }> = {};
   for (const [label, actor] of ROLES) {
     const w = ctxFor(actor, world([[contactNeeds, [needRow()]]]));
-    const r = await updateNeed(w.ctx, CID, NEED_ID, { status: "paused" }, NOW);
+    const r = await updateNeed(w.ctx, CID, NEED_ID, { status: "paused", expectedUpdatedAt: NEED_REV }, NOW);
     ur[label] = { reason: r.ok ? undefined : r.reason, n: w.m.applied.length };
   }
   check("needs update authz: owner and admin may; a member is forbidden; everyone else is not found", ur["agent (owner)"].reason === undefined && ur["admin"].reason === undefined && ur["member"].reason === "forbidden" && ["broker", "coordinator", "other agent", "outsider"].every((k) => ur[k].reason === "not_found" && ur[k].n === 0));
   for (const [label, table] of [["the update", contactNeeds], ["the audit", auditEvents]] as const) {
     const t3 = world([[contactNeeds, [needRow()]]]);
-    const r = await updateNeed(ctxFor(AGENT, t3, table).ctx, CID, NEED_ID, { status: "paused" }, NOW);
+    const r = await updateNeed(ctxFor(AGENT, t3, table).ctx, CID, NEED_ID, { status: "paused", expectedUpdatedAt: NEED_REV }, NOW);
     check(`needs update rollback: when ${label} fails, the need is unchanged`, !r.ok && r.reason === "unavailable" && t3.get(contactNeeds)![0].status === "active");
   }
   check("needs: there is no delete — the service and routes offer none", !strip(src("lib/contacts/needs-service.ts")).match(/\.delete\(|deleteNeed|removeNeed/) && !existsSync(new URL("../app/api/contacts/[id]/needs/[needId]/delete", import.meta.url)) && !strip(src("app/api/contacts/[id]/needs/[needId]/route.ts")).includes("DELETE"));

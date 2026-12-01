@@ -90,9 +90,12 @@ function PageSkeleton() {
   );
 }
 
-function emptyCopy(query: ContactQuery, narrowing: boolean): { title: string; description: string } {
+function emptyCopy(query: ContactQuery, narrowing: boolean, canWrite: boolean): { title: string; description: string } {
   if (!narrowing) {
-    return { title: "No contacts yet", description: "Add a contact with New contact to start your book." };
+    // Read-only members have no New contact button to point at.
+    return canWrite
+      ? { title: "No contacts yet", description: "Add a contact with New contact to start your book." }
+      : { title: "No contacts yet", description: "Contacts shared with you will appear here." };
   }
   const view = matchingView(query);
   if (view === "overdue") return { title: "No overdue follow-ups", description: "No overdue reminders match these filters." };
@@ -256,7 +259,7 @@ function LeadsPageInner() {
         onPage={goToPage}
         hasFilters={narrowing}
         onClearFilters={clear}
-        empty={emptyCopy(filters, narrowing)}
+        empty={emptyCopy(filters, narrowing, abilities.canWrite)}
         onOpen={(id) => navigate({ ...latest.current }, "push", id)}
         agents={agents.data ?? []}
         showAgent={abilities.sees === "brokerage"}

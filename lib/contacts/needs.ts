@@ -185,12 +185,16 @@ export const createNeedSchema = z
   })
   .transform(normalizeNeedOther);
 
-/** Changing a need: any field, or its status. `null` clears a scalar; an empty list clears a list. */
+/**
+ * Changing a need: any field, or its status. `null` clears a scalar; an empty list clears a list.
+ * `expectedUpdatedAt` is the need revision the form was opened from; the service
+ * requires it, so a stale form cannot quietly put back another person's edit.
+ */
 export const updateNeedSchema = z
-  .object({ kind: z.enum(NEED_KINDS), status: z.enum(NEED_STATUSES), ...fields })
+  .object({ kind: z.enum(NEED_KINDS), status: z.enum(NEED_STATUSES), ...fields, expectedUpdatedAt: z.string().datetime({ offset: true }) })
   .partial()
   .strict()
-  .refine((v) => Object.keys(v).length > 0, { message: "nothing to change" })
+  .refine((v) => Object.keys(v).some((key) => key !== "expectedUpdatedAt"), { message: "nothing to change" })
   .refine(priceOrdered, { message: "maximum is below minimum", path: ["priceMaxCents"] });
 
 export type CreateNeedInput = z.infer<typeof createNeedSchema>;

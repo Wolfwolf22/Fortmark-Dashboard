@@ -21,6 +21,7 @@ import type { Db } from "../db/client.ts";
 import { isRecordId } from "../db/ids.ts";
 import { auditEvents, contactNeeds, type ContactNeedRow } from "../db/schema.ts";
 import { loadContact } from "./access.ts";
+import { revisionMatches } from "./reliability.ts";
 import type { Ctx, ServiceResult } from "./service.ts";
 import {
   createNeedSchema,
@@ -68,6 +69,21 @@ function toColumns(set: Record<string, unknown>) {
   const out: Record<string, unknown> = { ...set };
   if ("minBaths" in set) out.minBaths = set.minBaths == null ? null : String(set.minBaths);
   return out;
+}
+
+/** The reviewed revision advances, even twice in one millisecond; any other revision becomes null. */
+function nextNeedUpdatedAt(expected: string, now: Date) {
+  return sql`case when date_trunc('milliseconds', ${contactNeeds.updatedAt}) = ${expected}::timestamptz
+    then greatest(date_trunc('milliseconds', ${contactNeeds.updatedAt}) + interval '1 millisecond', ${now.toISOString()}::timestamptz) else null end`;
+}
+function staleNeedRevision(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 6; depth++) {
+    const e = current as { code?: unknown; table?: unknown; column?: unknown; cause?: unknown };
+    if (e.code === "23502" && e.table === "contact_needs" && e.column === "updated_at") return true;
+    current = e.cause;
+  }
+  return false;
 }
 
 /**
@@ -178,17 +194,22 @@ export async function updateNeed(
   if (!access.writable) return { ok: false, reason: "forbidden" };
   const parsed = updateNeedSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: "invalid_need" };
+  const { expectedUpdatedAt, ...patch } = parsed.data;
+  if (!expectedUpdatedAt) return { ok: false, reason: "invalid_revision" };
+  if (!revisionMatches(found[0].updatedAt, expectedUpdatedAt)) return { ok: false, reason: "conflict" };
 
   const current = toNeedView(found[0]);
-  const plan = planNeedUpdate(current, parsed.data);
+  const plan = planNeedUpdate(current, patch);
   if (!plan.ok) return { ok: false, reason: "invalid_need" };
 
   if (plan.changed.length > 0) {
     const otherFields = plan.changed.filter((f) => f !== "status");
     const writes: BatchWrite[] = [
+      // A save that lost a race to another edit nulls the required revision,
+      // so the batch — audit rows included — rolls back as a conflict.
       ctx.db
         .update(contactNeeds)
-        .set({ ...toColumns(plan.set), updatedByUserId: ctx.actor.userId, updatedAt: now } as never)
+        .set({ ...toColumns(plan.set), updatedByUserId: ctx.actor.userId, updatedAt: nextNeedUpdatedAt(expectedUpdatedAt, now) } as never)
         .where(and(eq(contactNeeds.id, needId), eq(contactNeeds.contactId, contactId))),
     ];
     if (otherFields.length > 0) {
@@ -206,8 +227,8 @@ export async function updateNeed(
     }
     try {
       await ctx.db.batch(writes as unknown as Parameters<Db["batch"]>[0]);
-    } catch {
-      return { ok: false, reason: "unavailable" };
+    } catch (error) {
+      return { ok: false, reason: staleNeedRevision(error) ? "conflict" : "unavailable" };
     }
   }
   const after = await ctx.db.select().from(contactNeeds).where(eq(contactNeeds.id, needId)).limit(1);

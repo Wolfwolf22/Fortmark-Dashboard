@@ -33,6 +33,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { IconWell } from "@/components/ui/icon-well";
 import { Label } from "@/components/ui/label";
@@ -223,9 +224,14 @@ export function LeadDrawer({ leadId, open, onOpenChange, onContactRedirect, refr
   const [summary, setSummary] = useState("");
   const [nextDay, setNextDay] = useState("");
   const [complete, setComplete] = useState(false);
+  // Unsaved note text or contact edits live in child forms that unmount on close.
+  const [noteDraft, setNoteDraft] = useState(false);
+  const [editDraft, setEditDraft] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [formFor, setFormFor] = useState<string | null>(leadId);
   if (formFor !== leadId) {
     setFormFor(leadId);
+    setConfirmDiscard(false);
     setTouchKind("call");
     setSummary("");
     setNextDay("");
@@ -449,7 +455,7 @@ export function LeadDrawer({ leadId, open, onOpenChange, onContactRedirect, refr
   };
 
   return (
-    <Sheet open={open} onOpenChange={(next) => { if (!next && protectedFlow) return; onOpenChange(next); }}>
+    <Sheet open={open} onOpenChange={(next) => { if (!next && protectedFlow) return; if (!next && (noteDraft || editDraft)) { setConfirmDiscard(true); return; } onOpenChange(next); }}>
       <SheetContent className="flex w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-xl" onInteractOutside={(event) => { if (protectedFlow) event.preventDefault(); }} onEscapeKeyDown={(event) => { if (protectedFlow) event.preventDefault(); }}>
         {lead ? (
           <>
@@ -631,7 +637,7 @@ export function LeadDrawer({ leadId, open, onOpenChange, onContactRedirect, refr
 
                   {panel === "edit" && (
                     <div id="lead-panel-edit" className="mt-3">
-                      <LeadEditForm lead={lead} saving={saving} onSave={saveEdit} onCancel={() => setPanel(null)} onReload={async () => {
+                      <LeadEditForm lead={lead} saving={saving} onSave={saveEdit} onCancel={() => setPanel(null)} onDraftChange={setEditDraft} onReload={async () => {
                         const fresh = await getLead(lead.id);
                         refetch();
                         return fresh;
@@ -688,7 +694,7 @@ export function LeadDrawer({ leadId, open, onOpenChange, onContactRedirect, refr
               <ContactProperties contactId={lead.id} canWrite={abilities.canWrite} available={!sample} refreshKey={refreshKey} />
 
               {/* --- Notes ----------------------------------------------------- */}
-              <LeadNotes key={`notes-${lead.id}`} leadId={lead.id} canWrite={abilities.canWrite} available={!sample} refreshKey={refreshKey} />
+              <LeadNotes key={`notes-${lead.id}`} leadId={lead.id} canWrite={abilities.canWrite} available={!sample} refreshKey={refreshKey} onDraftChange={setNoteDraft} />
 
               {/* --- Activity --------------------------------------------------- */}
               <LeadTimeline key={`timeline-${lead.id}`} leadId={lead.id} refreshKey={refreshKey} />
@@ -739,6 +745,18 @@ export function LeadDrawer({ leadId, open, onOpenChange, onContactRedirect, refr
               </div>
             )}
             <EngagementNotice target={pendingStage} busy={saving} onCancel={() => setPendingStage(null)} onContinue={() => void confirmEngagement()} returnFocusTo="lead-stage-select" engagementReady={Boolean(engagement?.file)} engagementRevision={engagement?.file?`${engagement.file.id}:${engagement.file.updatedAt}`:undefined} skipReturnFocus={launchingTransaction}>{!sample && pendingStage && <ContactEngagement key={"engagement-confirm-"+lead.id} contactId={lead.id} stage={lead.stage} canWrite={abilities.canWrite} refreshKey={refreshKey} compact onState={value=>setEngagementState({id:lead.id,value})} onChanged={refetch}/>}</EngagementNotice>
+            <Dialog open={confirmDiscard} onOpenChange={(next) => !next && setConfirmDiscard(false)}>
+              <DialogContent className="w-[calc(100%-2rem)] max-w-md" onInteractOutside={(event) => event.preventDefault()}>
+                <DialogHeader>
+                  <DialogTitle>Discard unsaved changes?</DialogTitle>
+                  <DialogDescription>{noteDraft && editDraft ? "Your unsaved note and contact edits will be cleared." : noteDraft ? "Your unsaved note will be cleared." : "Your unsaved contact edits will be cleared."}</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+                  <Button type="button" variant="destructive" onClick={() => { setConfirmDiscard(false); onOpenChange(false); }}>Discard</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </>
         ) : loading && leadId ? (
           <DrawerSkeleton />

@@ -1,11 +1,11 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql, type SQL } from "drizzle-orm";
 import { auditEvents, contactActivities, contactEngagementFiles, contactImportRequests, contactNotes, contacts, dashboardUsers, type ContactRow } from "../db/schema.ts";
 import type { Db } from "../db/client.ts";
 import { canCreateFor } from "./domain.ts";
 import type { Ctx, ServiceFailure } from "./service.ts";
-import { canTransition, requiresEngagementNotice } from "./stages.ts";
+import { canTransition, CONTACT_STAGE_LABELS, ENGAGEMENT_STAGES, requiresEngagementNotice } from "./stages.ts";
 import { contactRevision, createPayloadHash, nextContactUpdatedAt, revisionMatches } from "./reliability.ts";
 import { findExactContactDuplicates, findImportContactDuplicates, exactDuplicatePredicate, ownDuplicateBookPredicate } from "./duplicates-service.ts";
 import { importCommitInputSchema, importPreviewInputSchema, normalizeImportRow, IMPORT_LIMITS, type ImportCommitInput, type ImportPreview, type ImportPreviewRow, type ImportRawRow, type ImportResult, type ImportValues } from "./import.ts";
@@ -35,10 +35,21 @@ export async function previewContactImport(ctx: Ctx, input: unknown): Promise<Im
     if (!exact.ok) return exact;
     const errors = [...normalized.errors];
     if (!hasName(normalized.values) && !exact.value.count) errors.push({ field: "preferredName", message: "Add a first, last or full name before creating a contact." });
-    const fileDuplicates = file.get(row.rowNumber) ?? [];
-    return { ok: true, value: { rowNumber: row.rowNumber, values: row.values, normalized: normalized.values, errors, candidates: exact.value.matches.slice(0, 50), candidateHasMore: exact.value.advisoryHasMore || exact.value.matches.length > 50, fileDuplicates,
+    const fileDuplicates = file.get(row.rowNumber) ?? [], candidates = exact.value.matches.slice(0, 50), stage = normalized.values.stage;
+    let engagementReadyIds: string[] | undefined;
+    if (stage && (ENGAGEMENT_STAGES as readonly string[]).includes(stage)) {
+      // Commit refuses these rows, so say so here: a new contact never starts
+      // engaged, and a saved one enters the stage only with a current PDF.
+      const movable = candidates.filter(match => match.contact.stage !== stage && canTransition(match.contact.stage, stage)).map(match => match.contact.id);
+      const withPdf = new Set(movable.length ? (await ctx.db.select({ id: contactEngagementFiles.contactId }).from(contactEngagementFiles).where(and(inArray(contactEngagementFiles.contactId, movable), isNull(contactEngagementFiles.removedAt)))).map(proof => proof.id) : []);
+      engagementReadyIds = candidates.filter(match => match.contact.stage === stage || withPdf.has(match.contact.id)).map(match => match.contact.id);
+      if (!engagementReadyIds.length) errors.push({ field: "stage", message: candidates.length
+        ? `No matched contact has a signed engagement PDF for ${CONTACT_STAGE_LABELS[stage]}. Upload it on the contact first, or choose an earlier stage.`
+        : `A new contact cannot start in ${CONTACT_STAGE_LABELS[stage]} from an import. Choose an earlier stage, then upload the signed engagement PDF on the saved contact.` });
+    }
+    return { ok: true, value: { rowNumber: row.rowNumber, values: row.values, normalized: normalized.values, errors, candidates, candidateHasMore: exact.value.advisoryHasMore || exact.value.matches.length > 50, fileDuplicates,
       reviewFingerprint: reviewedFingerprint(ctx, normalized.values, exact.value.fingerprint, fileDuplicates),
-      recommendedDecision: errors.length || exact.value.count || fileDuplicates.length ? "skip" : "add" } };
+      recommendedDecision: errors.length || exact.value.count || fileDuplicates.length ? "skip" : "add", ...(engagementReadyIds ? { engagementReadyIds } : {}) } };
   };
   // Keep database fan-out bounded for the maximum 250-row preview.
   for (let index = 0; index < parsed.data.rows.length; index += 8) {
