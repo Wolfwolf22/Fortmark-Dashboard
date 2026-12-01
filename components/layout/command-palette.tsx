@@ -12,7 +12,9 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { NAV_ITEMS } from "./nav-items";
-import { useUiStore } from "@/lib/stores/ui";
+import { useUiStore, type QuickCreateKind } from "@/lib/stores/ui";
+import { useSessionUser } from "./session-user";
+import { canQuickCreate, useCreationCapabilities } from "./creation-capabilities";
 import { searchAll } from "@/lib/data/adapters/search";
 import { ENTITY_ORDER, topResult } from "@/lib/search/rank";
 import {
@@ -22,7 +24,6 @@ import {
   type SearchHit,
   type SearchResponse,
 } from "@/lib/search/types";
-import { ROUTES } from "@/lib/routes";
 
 const ENTITY_HEADING: Record<SearchEntity, string> = {
   contact: "Contacts",
@@ -34,14 +35,15 @@ const ENTITY_HEADING: Record<SearchEntity, string> = {
 /**
  * Quick actions.
  *
- * Commands, not search results: they are always available, never sent to a
- * database, and still work when every provider is down. The palette is a
- * launcher as much as a finder, and the launcher half must not depend on the
- * finder half.
+ * Commands, not search results: they are never sent to a database, and still
+ * work when every provider is down. The palette is a launcher as much as a
+ * finder, and the launcher half must not depend on the finder half. Each one
+ * opens the same quick-create dialog as the New menu, and is offered only to
+ * someone the New menu would offer it to.
  */
-const ACTIONS = [
-  { label: "Add a contact", href: ROUTES.contacts },
-  { label: "Create a transaction", href: ROUTES.transactions },
+const ACTIONS: { label: string; kind: QuickCreateKind }[] = [
+  { label: "Add a contact", kind: "lead" },
+  { label: "Create a transaction", kind: "transaction" },
 ];
 
 /** Debounce: long enough to skip intermediate keystrokes, short enough to feel live. */
@@ -81,6 +83,9 @@ export function CommandPalette() {
   const navigate = useShellNavigate();
   const open = useUiStore((s) => s.commandOpen);
   const setOpen = useUiStore((s) => s.setCommandOpen);
+  const setQuickCreate = useUiStore((s) => s.setQuickCreate);
+  const capabilities = useCreationCapabilities();
+  const role = useSessionUser().role;
   const [query, setQuery] = React.useState("");
   const [response, setResponse] = React.useState<SearchResponse | null>(null);
   const [searching, setSearching] = React.useState(false);
@@ -102,14 +107,23 @@ export function CommandPalette() {
    * lives. Only if neither exists is Radix's own behaviour left alone.
    */
   const opener = React.useRef<HTMLElement | null>(null);
+  // Set when an action hands over to the quick-create dialog, which takes
+  // focus itself; pulling it back to the opener would land behind that dialog.
+  const handedOff = React.useRef(false);
 
   React.useEffect(() => {
     if (!open) return;
+    handedOff.current = false;
     const active = document.activeElement;
     opener.current = focusable(active) ? active : null;
   }, [open]);
 
   const restoreFocus = React.useCallback((event: Event) => {
+    if (handedOff.current) {
+      handedOff.current = false;
+      event.preventDefault();
+      return;
+    }
     // Navigation unmounts the opener; the trigger outlives every route.
     const destination = focusable(opener.current) ? opener.current : searchTrigger();
     if (!destination) return;
@@ -185,6 +199,12 @@ export function CommandPalette() {
     navigate(href);
   };
 
+  const create = (kind: QuickCreateKind) => {
+    handedOff.current = true;
+    setOpen(false);
+    setQuickCreate(kind);
+  };
+
   const trimmed = query.trim();
   const searchable = trimmed.length >= MIN_QUERY_LENGTH;
   const hits = response?.hits ?? [];
@@ -197,9 +217,10 @@ export function CommandPalette() {
   const navMatches = trimmed
     ? NAV_ITEMS.filter((item) => item.label.toLowerCase().includes(trimmed.toLowerCase()))
     : NAV_ITEMS;
+  const allowedActions = ACTIONS.filter((action) => canQuickCreate(action.kind, capabilities, role));
   const actionMatches = trimmed
-    ? ACTIONS.filter((action) => action.label.toLowerCase().includes(trimmed.toLowerCase()))
-    : ACTIONS;
+    ? allowedActions.filter((action) => action.label.toLowerCase().includes(trimmed.toLowerCase()))
+    : allowedActions;
 
   return (
     <CommandDialog
@@ -243,9 +264,9 @@ export function CommandPalette() {
           <CommandGroup heading="Actions">
             {actionMatches.map((action) => (
               <CommandItem
-                key={action.href + action.label}
+                key={action.kind}
                 value={`action-${action.label}`}
-                onSelect={() => go(action.href)}
+                onSelect={() => create(action.kind)}
               >
                 <Plus />
                 {action.label}

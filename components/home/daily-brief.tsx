@@ -20,6 +20,9 @@
 import Link from "next/link";
 import { ArrowUpRight, FlaskConical } from "lucide-react";
 import { DateRangeSelector } from "@/components/layout/date-range-selector";
+import { canQuickCreate, useCreationCapabilities } from "@/components/layout/creation-capabilities";
+import { useSessionUser } from "@/components/layout/session-user";
+import { useUiStore } from "@/lib/stores/ui";
 import { useHomeMetrics } from "./metrics-provider";
 import { UnavailableBody } from "./metric-state";
 import { isFirstUse } from "@/lib/metrics/home-layout";
@@ -103,6 +106,11 @@ export function figures(metrics: BrokerageMetrics): Figure[] {
 
 export function DailyBrief() {
   const { metrics, loading, error } = useHomeMetrics();
+  const setQuickCreate = useUiStore((s) => s.setQuickCreate);
+  const capabilities = useCreationCapabilities();
+  const role = useSessionUser().role;
+  const canAddContact = canQuickCreate("lead", capabilities, role);
+  const canAddTransaction = canQuickCreate("transaction", capabilities, role);
 
   const heading = (
     <div className="mb-3 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -212,22 +220,33 @@ export function DailyBrief() {
       {firstUse && (
         <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
           <p className="text-[13px] text-muted-foreground">
-            Nothing is on the books yet. Start with a person or a deal.
+            {canAddContact || canAddTransaction
+              ? "Nothing is on the books yet. Start with a person or a deal."
+              : "Nothing is on the books yet."}
           </p>
-          <div className="flex items-center gap-4">
-            <Link
-              href={ROUTES.contacts}
-              className="text-[13px] font-semibold underline underline-offset-4 hover:text-muted-foreground"
-            >
-              Add a contact
-            </Link>
-            <Link
-              href={ROUTES.transactions}
-              className="text-[13px] font-semibold underline underline-offset-4 hover:text-muted-foreground"
-            >
-              Create a transaction
-            </Link>
-          </div>
+          {(canAddContact || canAddTransaction) && (
+            <div className="flex items-center gap-4">
+              {/* The same quick-create dialog as the New menu, offered to the same people. */}
+              {canAddContact && (
+                <button
+                  type="button"
+                  onClick={() => setQuickCreate("lead")}
+                  className="text-[13px] font-semibold underline underline-offset-4 hover:text-muted-foreground"
+                >
+                  Add a contact
+                </button>
+              )}
+              {canAddTransaction && (
+                <button
+                  type="button"
+                  onClick={() => setQuickCreate("transaction")}
+                  className="text-[13px] font-semibold underline underline-offset-4 hover:text-muted-foreground"
+                >
+                  Create a transaction
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
