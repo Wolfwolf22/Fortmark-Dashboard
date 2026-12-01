@@ -43,8 +43,8 @@ import { scrubMetadata } from "../../audit/metadata.ts";
 import { visibleTo } from "../../contacts/service.ts";
 import { ACTION_TTL_MS, type PreparedAction } from "./contract.ts";
 import { pendingActionKey, type PendingIdentity } from "./dedupe.ts";
+import { checkFollowUpDay } from "../../contacts/follow-up.ts";
 import {
-  checkFollowUpDay,
   contactDisplayName,
   followUpChange,
   followUpFingerprint,
@@ -226,19 +226,22 @@ export async function prepareFollowup(
   const { actor, db } = resolved.ctx;
 
   // Validate the date BEFORE touching the contact: an invalid request should
-  // not even reveal whether the id exists.
-  const day = checkFollowUpDay(input.day, ctx.now);
-  if (!day.ok) {
+  // not even reveal whether the id exists. The rule is the business-day one the
+  // Leads drawer applies, so "today" asked in the evening (already tomorrow in
+  // UTC) is not refused as past.
+  const dateCheck = checkFollowUpDay(input.day, ctx.now);
+  if (!dateCheck.ok) {
     return {
       ok: false,
       reason:
-        day.reason === "in_the_past"
+        dateCheck.reason === "in_the_past"
           ? "date_in_past"
-          : day.reason === "too_far_ahead"
+          : dateCheck.reason === "too_far_ahead"
             ? "date_too_far"
             : "invalid_date",
     };
   }
+  const day = input.day;
 
   let row;
   try {
@@ -257,16 +260,16 @@ export async function prepareFollowup(
 
   if (!canWrite(actor, row)) return { ok: false, reason: "not_permitted" };
   if (row.nextActionId) return { ok: false, reason: "not_permitted" };
-  const change = followUpChange(row, day.day);
+  const change = followUpChange(row, day);
   const entity = { type: "contact" as const, id: row.id, displayName: contactDisplayName(row) };
   const preview = {
     entity,
-    summary: `Schedule a follow-up with ${entity.displayName} for ${formatFollowUpDay(day.day)}`,
+    summary: `Schedule a follow-up with ${entity.displayName} for ${formatFollowUpDay(day)}`,
     changes: [change],
     warnings: followUpWarnings(row),
   };
 
-  const payload = { followUpAt: followUpInstant(day.day), day: day.day };
+  const payload = { followUpAt: followUpInstant(day), day };
   const expectedFingerprint = followUpFingerprint(row);
   const claimed = await insertOrReusePending(
     db,

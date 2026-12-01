@@ -4,10 +4,28 @@
  * Assistant replies render as markdown. Every element wears semantic tokens
  * so the transcript reads identically in both themes — no prose plugin, no
  * hardcoded color.
+ *
+ * Model text is not trusted markup. A reply can carry text the model read from
+ * a contact or a listing, so nothing in it may make the browser fetch on its
+ * own: images render as their alt text, never as a request to a remote host,
+ * and links stay plain text unless they are http(s) or mailto.
  */
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
+
+/** The only link schemes a reply may carry; anything else renders as text. */
+function safeHref(href: string | undefined): string | null {
+  if (!href) return null;
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:"
+      ? href
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export function Markdown({
   content,
@@ -53,14 +71,23 @@ export function Markdown({
           strong: ({ children }) => (
             <strong className="font-semibold">{children}</strong>
           ),
-          a: ({ children, href }) => (
-            <a
-              href={href}
-              className="font-medium underline underline-offset-2 hover:text-muted-foreground"
-            >
-              {children}
-            </a>
-          ),
+          a: ({ children, href }) => {
+            const safe = safeHref(href);
+            if (!safe) return <>{children}</>;
+            return (
+              <a
+                href={safe}
+                target={safe.startsWith("mailto:") ? undefined : "_blank"}
+                rel="noopener noreferrer"
+                className="font-medium underline underline-offset-2 hover:text-muted-foreground"
+              >
+                {children}
+              </a>
+            );
+          },
+          // Never an <img>: loading it would send the URL — and anything the
+          // model put in it — to that host with no click.
+          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
           blockquote: ({ children }) => (
             <blockquote className="mb-3 border-l-2 border-border pl-3 text-muted-foreground last:mb-0">
               {children}

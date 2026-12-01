@@ -32,8 +32,8 @@ import { pendingActionKey } from "../lib/ai/actions/dedupe.ts";
 import { executeTool, type ToolRequest } from "../lib/ai/tools/execute.ts";
 import { findTool, toolsFor, TOOL_NAMES } from "../lib/ai/tools/registry.ts";
 import type { ToolContext } from "../lib/ai/tools/types.ts";
+import { checkFollowUpDay, MAX_FOLLOW_UP_DAYS } from "../lib/contacts/follow-up.ts";
 import {
-  checkFollowUpDay,
   contactDisplayName,
   followUpChange,
   followUpDay,
@@ -42,7 +42,6 @@ import {
   followUpWarnings,
   formatFollowUpDay,
   FOLLOWUP_ACTION_TYPE,
-  MAX_FOLLOWUP_DAYS,
 } from "../lib/ai/actions/followup.ts";
 import { ACTION_TTL_MS, TERMINAL_ACTION_STATUSES } from "../lib/ai/actions/contract.ts";
 import type { ContactRow } from "../lib/db/schema.ts";
@@ -101,7 +100,7 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
 
   check("a date beyond the horizon is refused",
     (() => {
-      const far = new Date(NOW.getTime() + (MAX_FOLLOWUP_DAYS + 2) * 86_400_000)
+      const far = new Date(NOW.getTime() + (MAX_FOLLOW_UP_DAYS + 2) * 86_400_000)
         .toISOString()
         .slice(0, 10);
       const result = checkFollowUpDay(far, NOW);
@@ -109,18 +108,33 @@ function contact(over: Partial<ContactRow> = {}): ContactRow {
     })());
   check("the horizon itself is allowed",
     (() => {
-      const edge = new Date(NOW.getTime() + (MAX_FOLLOWUP_DAYS - 1) * 86_400_000)
+      const edge = new Date(NOW.getTime() + (MAX_FOLLOW_UP_DAYS - 1) * 86_400_000)
         .toISOString()
         .slice(0, 10);
       return checkFollowUpDay(edge, NOW).ok === true;
     })());
 
   for (const bad of ["not a date", "2026-13-01", "2026-02-31", "09/21/2026", "2026-9-1", "", "2026-09-21T00:00:00Z"]) {
-    check(`"${bad}" is refused as unparseable`, (() => {
+    check(`"${bad}" is refused as invalid`, (() => {
       const result = checkFollowUpDay(bad, NOW);
-      return result.ok === false && result.reason === "unparseable";
+      return result.ok === false && result.reason === "invalid";
     })());
   }
+
+  // "Today" is the business day, not the UTC day. At 8:30 PM Eastern on
+  // 1 December it is already 2 December in UTC; the assistant must still
+  // accept 1 December, exactly as the Leads drawer does.
+  const evening = new Date("2026-12-02T01:30:00.000Z");
+  check("the Eastern 'today' is allowed in the evening, after UTC midnight",
+    checkFollowUpDay("2026-12-01", evening).ok === true);
+  check("the Eastern 'yesterday' is still refused in the evening",
+    (() => {
+      const result = checkFollowUpDay("2026-11-30", evening);
+      return result.ok === false && result.reason === "in_the_past";
+    })());
+  check("preparation validates with the business-day follow-up rule, not a UTC copy",
+    /import \{ checkFollowUpDay \} from "\.\.\/\.\.\/contacts\/follow-up\.ts"/.test(code("lib/ai/actions/service.ts")) &&
+      !/checkFollowUpDay/.test(code("lib/ai/actions/followup.ts")));
 
   // Midday UTC is the same calendar day everywhere in the US, so a date does
   // not slide when it is read back in a local zone.
