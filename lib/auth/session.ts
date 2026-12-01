@@ -17,7 +17,8 @@ import "server-only";
  *
  * Clerk's value is now only the BOOTSTRAP hint for a user who has no
  * application record yet (first sign-in, or the profile database is off); the
- * sync uses it once to seed the new row and never again. Never from
+ * sync uses it once to seed the new row and never again. Only server-managed
+ * `publicMetadata.fortmarkRole` — never a Clerk organization role, never
  * `unsafeMetadata`, never inferred from an email domain.
  */
 import { auth, currentUser } from "@clerk/nextjs/server";
@@ -59,21 +60,15 @@ function toBrokerageRole(value: unknown): BrokerageRole | null {
 }
 
 /**
- * Resolve the display role from server-controlled sources only, in priority
- * order: Clerk organization role, then server-managed public metadata.
+ * Resolve the bootstrap role from server-managed public metadata only.
+ *
+ * Never from a Clerk organization role: the dashboard does not use Clerk
+ * Organizations, and a user can create an org of their own and hold
+ * `org:admin` in it. Because this value seeds a new `dashboard_users` row,
+ * honouring it would let an allowlisted user make themselves an admin on
+ * first sign-in.
  */
-function resolveRole(
-  orgRole: string | null | undefined,
-  publicMetadata: Record<string, unknown> | undefined
-): BrokerageRole {
-  // Clerk org roles arrive as `org:admin` / `org:member`; map a recognised
-  // role and otherwise fall through to server-managed metadata.
-  if (typeof orgRole === "string" && orgRole.trim() !== "") {
-    const bare = orgRole.replace(/^org:/, "");
-    const mapped = toBrokerageRole(bare);
-    if (mapped) return mapped;
-    if (bare.toLowerCase() === "admin") return "Admin";
-  }
+function resolveRole(publicMetadata: Record<string, unknown> | undefined): BrokerageRole {
   return toBrokerageRole(publicMetadata?.fortmarkRole) ?? DEFAULT_ROLE;
 }
 
@@ -97,7 +92,7 @@ async function applicationRole(clerkUserId: string): Promise<string | null> {
  * `lib/auth/dashboard-access.ts`.
  */
 export async function getSession(): Promise<Session | null> {
-  const { userId, orgRole } = await auth();
+  const { userId } = await auth();
   if (!userId) return null;
 
   const user = await currentUser();
@@ -117,7 +112,7 @@ export async function getSession(): Promise<Session | null> {
       imageUrl: user.imageUrl || null,
       role: displayRole(
         await applicationRole(userId),
-        resolveRole(orgRole, user.publicMetadata as Record<string, unknown>)
+        resolveRole(user.publicMetadata as Record<string, unknown>)
       ),
     },
   };
