@@ -9,10 +9,12 @@ import "server-only";
  * lifecycle machine to corrupt — so the first run of the confirmation pipeline
  * tests the plumbing rather than the domain.
  *
- * What this module owns: what the action depends on, what a human is shown,
- * and what counts as a valid date. What it does NOT own: whether the caller
- * may do it (the actor and `visibleTo` decide that), or when it happens (only
- * a confirmed execution does).
+ * What this module owns: what the action depends on and what a human is
+ * shown. What it does NOT own: what counts as a valid date (the follow-up rule
+ * in `lib/contacts/follow-up.ts`, judged against the business day, so the
+ * assistant and the Leads drawer accept the same days), whether the caller may
+ * do it (the actor and `visibleTo` decide that), or when it happens (only a
+ * confirmed execution does).
  */
 import { createHash } from "node:crypto";
 import { OPEN_PIPELINE_STAGES } from "../../contacts/stages.ts";
@@ -20,9 +22,6 @@ import type { ContactRow } from "../../db/schema.ts";
 import type { ActionChange } from "./contract.ts";
 
 export const FOLLOWUP_ACTION_TYPE = "contact_followup_schedule";
-
-/** How far ahead a follow-up may be scheduled. Two years is generous. */
-export const MAX_FOLLOWUP_DAYS = 730;
 
 /**
  * The instant a `YYYY-MM-DD` follow-up is stored at.
@@ -52,39 +51,6 @@ export function formatFollowUpDay(day: string): string {
     month: "long",
     day: "numeric",
   });
-}
-
-export type DateRejection = "unparseable" | "in_the_past" | "too_far_ahead";
-
-export type DateCheck =
-  | { ok: true; day: string }
-  | { ok: false; reason: DateRejection };
-
-/**
- * Validate a requested follow-up day.
- *
- * A past date is REJECTED rather than normalised forward. The model may have
- * read "next Friday" against the wrong week, and quietly moving it would hand
- * the user a confirmation card whose date nobody chose — the one thing an
- * authoritative preview exists to prevent. Saying no is recoverable; a silent
- * correction is not.
- */
-export function checkFollowUpDay(day: string, now: Date): DateCheck {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { ok: false, reason: "unparseable" };
-  const at = new Date(`${day}T12:00:00.000Z`);
-  if (Number.isNaN(at.getTime())) return { ok: false, reason: "unparseable" };
-  // Round-trip guard: "2026-02-31" parses in some engines and is not a date.
-  if (at.toISOString().slice(0, 10) !== day) return { ok: false, reason: "unparseable" };
-
-  const today = now.toISOString().slice(0, 10);
-  if (day < today) return { ok: false, reason: "in_the_past" };
-
-  const horizon = new Date(now.getTime() + MAX_FOLLOWUP_DAYS * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  if (day > horizon) return { ok: false, reason: "too_far_ahead" };
-
-  return { ok: true, day };
 }
 
 /**
