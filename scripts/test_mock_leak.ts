@@ -174,6 +174,16 @@ check("every consumer of a labelled sample set decides its source first", (() =>
   return offenders.length === 0;
 })());
 
+check("Production never falls back to the sample contacts or deals", (() => {
+  // A flag that is off, mistyped or vetoed by the profile kill switch must read
+  // as not configured in Production, never as the demonstration brokerage. The
+  // routes then fail closed: the actor resolver refuses before any database call.
+  const deciders = ["lib/contacts/http.ts", "lib/transactions/http.ts"].map(code);
+  const actor = code("lib/auth/actor.ts");
+  return deciders.every((src) => /DatabaseEnabled\(env\)\) return "db";\s*return env\.VERCEL_ENV === "production" \? "not_configured" : "sample";/.test(src)) &&
+    actor.indexOf('if (!enabled) return { ok: false, reason: "disabled" }') < actor.indexOf("getDb()");
+})());
+
 check("the clock is not sample data", (() => {
   // `now()` used to live in the generator, so any module wanting the time had
   // to import the fabricated brokerage to get it.
