@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import { useDateRange } from "@/lib/stores/date-range";
 import { useLayoutStore, WidgetId } from "@/lib/stores/layout";
 import { rangeFromPreset } from "@/lib/dates";
@@ -18,12 +19,17 @@ export function useWidgetPeriod(id: WidgetId): {
 } {
   const globalPreset = useDateRange((s) => s.preset);
   const globalRange = useDateRange((s) => s.range);
+  // The store moves `day` when the date turns, so an override is recomputed
+  // then too, not frozen at whatever day the widget first rendered.
+  const day = useDateRange((s) => s.day);
   const override = useLayoutStore((s) => s.widgetPeriods[id] ?? null);
   const setWidgetPeriod = useLayoutStore((s) => s.setWidgetPeriod);
 
+  const overrideRange = useMemo(() => (override ? rangeFromPreset(override) : null), [override, day]);
+
   return {
     preset: override ?? globalPreset,
-    range: override ? rangeFromPreset(override) : globalRange,
+    range: overrideRange ?? globalRange,
     overridden: override !== null,
     setOverride: (preset) => setWidgetPeriod(id, preset),
   };

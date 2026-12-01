@@ -33,6 +33,7 @@ import { projectCommission } from "./money.ts";
 import { calendarDayDistance, calendarDayKey } from "./calendar-days.ts";
 import type {
   ActivityItem,
+  AttentionCounts,
   AttentionItem,
   LeaderboardRow,
   MonthPoint,
@@ -203,8 +204,7 @@ export async function transactionAttention(
    */
   horizonDays: number = DEADLINE_SOON_DAYS
 ): Promise<AttentionItem[]> {
-  const today = calendarDayKey(now);
-  const horizon = new Date(Date.parse(`${today}T12:00:00.000Z`) + horizonDays * 86_400_000).toISOString().slice(0, 10);
+  const { today, horizon } = attentionWindow(now, horizonDays);
   const rows = await ctx.db
     .select({
       id: transactionDeadlines.id,
@@ -216,15 +216,7 @@ export async function transactionAttention(
     })
     .from(transactionDeadlines)
     .innerJoin(transactions, eq(transactionDeadlines.transactionId, transactions.id))
-    .where(
-      and(
-        salesScope(ctx),
-        inArray(transactions.stage, ACTIVE as TransactionStage[]),
-        isNull(transactionDeadlines.completedAt),
-        isNull(transactionDeadlines.removedAt),
-        sql`${transactionDeadlines.dueDate} <= ${horizon}`
-      )
-    )
+    .where(and(salesScope(ctx), attentionScope(horizon)))
     .orderBy(transactionDeadlines.dueDate)
     .limit(50);
 
@@ -240,6 +232,48 @@ export async function transactionAttention(
       href: transactionHref(row.transactionId),
     };
   });
+}
+
+/**
+ * How many deadlines need attention, overdue and not, across the whole queue.
+ *
+ * The listed items stop at fifty, oldest first; these counts do not. Counted
+ * from the list instead, a brokerage with seventy overdue deadlines read
+ * "50 overdue · 0 due within the week" — every upcoming one pushed out.
+ */
+export async function transactionAttentionCounts(
+  ctx: Ctx,
+  now: Date,
+  horizonDays: number = DEADLINE_SOON_DAYS
+): Promise<AttentionCounts> {
+  const { today, horizon } = attentionWindow(now, horizonDays);
+  const rows = await ctx.db
+    .select({
+      total: sql<number>`count(*)`,
+      overdue: sql<number>`count(*) filter (where ${transactionDeadlines.dueDate} < ${today})`,
+    })
+    .from(transactionDeadlines)
+    .innerJoin(transactions, eq(transactionDeadlines.transactionId, transactions.id))
+    .where(and(salesScope(ctx), attentionScope(horizon)));
+  const total = toInt(rows[0]?.total), overdue = toInt(rows[0]?.overdue);
+  return { total, overdue, soon: total - overdue };
+}
+
+/** Today and the last day of the horizon, as business days. */
+function attentionWindow(now: Date, horizonDays: number): { today: string; horizon: string } {
+  const today = calendarDayKey(now);
+  const horizon = new Date(Date.parse(`${today}T12:00:00.000Z`) + horizonDays * 86_400_000).toISOString().slice(0, 10);
+  return { today, horizon };
+}
+
+/** The one predicate the attention list and its counts share, inside the caller's scope. */
+function attentionScope(horizon: string) {
+  return and(
+    inArray(transactions.stage, ACTIVE as TransactionStage[]),
+    isNull(transactionDeadlines.completedAt),
+    isNull(transactionDeadlines.removedAt),
+    sql`${transactionDeadlines.dueDate} <= ${horizon}`
+  );
 }
 
 /** How a stored event reads on the screen. Never the raw metadata. */

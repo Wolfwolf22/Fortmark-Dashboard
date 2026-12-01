@@ -21,6 +21,7 @@ import { agentNames, visibleTo } from "./service.ts";
 import { contactNextAction, displayName } from "./domain.ts";
 import { effectiveFollowUpStatus, followUpDueBy } from "./follow-up.ts";
 import { nextActionAttentionFields } from "../metrics/attention.ts";
+import { businessDayStart } from "../metrics/business-day.ts";
 import {
   ACTIVE_CLIENT_STAGES,
   ALL_CONTACT_STAGES,
@@ -40,9 +41,13 @@ export interface Ctx {
 const ACTIVE_CLIENTS = ACTIVE_CLIENT_STAGES as readonly ContactStage[] as ContactStage[];
 const OPEN_PIPELINE = OPEN_PIPELINE_STAGES as readonly ContactStage[] as ContactStage[];
 
-/** The instant the current calendar month began, UTC. */
+/**
+ * The instant the current reporting month began: midnight in the business
+ * timezone on its first day, so "new this month" turns over with the same
+ * month the deal figures use rather than at 7 or 8 PM Eastern the night before.
+ */
 function monthStartInstant(now: Date): Date {
-  return new Date(`${monthWindow(now).start}T00:00:00.000Z`);
+  return businessDayStart(monthWindow(now).start);
 }
 
 /**
@@ -103,7 +108,6 @@ function contactHref(id: string): string {
  * follow-up date owes nothing, and a lost or archived person is not chased.
  */
 export async function contactAttention(ctx: Ctx, now: Date): Promise<AttentionItem[]> {
-  const dueBy = followUpDueBy(now);
   const rows = await ctx.db
     .select({
       id: contacts.id,
@@ -118,13 +122,7 @@ export async function contactAttention(ctx: Ctx, now: Date): Promise<AttentionIt
       nextActionAssignedUserId: contacts.nextActionAssignedUserId,
     })
     .from(contacts)
-    .where(
-      and(
-        visibleTo(ctx.actor),
-        inArray(contacts.stage, OPEN_PIPELINE),
-        sql`${contacts.nextFollowUpAt} is not null and ${contacts.nextFollowUpAt} <= ${dueBy}`
-      )
-    )
+    .where(and(visibleTo(ctx.actor), followUpDue(now)))
     .orderBy(sql`coalesce(${contacts.nextActionDueAt}, ${contacts.nextFollowUpAt})`, contacts.id)
     .limit(50);
 
@@ -145,6 +143,41 @@ export async function contactAttention(ctx: Ctx, now: Date): Promise<AttentionIt
       ...(action ? nextActionAttentionFields(action, now) : {}),
     };
   });
+}
+
+/**
+ * The timing of every due follow-up, for counting — not only the fifty listed.
+ *
+ * A narrow projection classified by the same rule as each listed row
+ * (`effectiveFollowUpStatus`), rather than an overdue rule restated in SQL:
+ * that would be a second definition, and the count and the rows it
+ * summarises could then disagree.
+ */
+export async function contactAttentionTiming(ctx: Ctx, now: Date): Promise<Pick<AttentionItem, "daysAway" | "overdue">[]> {
+  const rows = await ctx.db
+    .select({
+      nextFollowUpAt: contacts.nextFollowUpAt,
+      nextActionId: contacts.nextActionId,
+      nextActionKind: contacts.nextActionKind,
+      nextActionPurpose: contacts.nextActionPurpose,
+      nextActionDueAt: contacts.nextActionDueAt,
+      nextActionAssignedUserId: contacts.nextActionAssignedUserId,
+    })
+    .from(contacts)
+    .where(and(visibleTo(ctx.actor), followUpDue(now)));
+  return rows.map((row) => {
+    const action = contactNextAction(row);
+    const status = effectiveFollowUpStatus({ nextAction: action, nextFollowUpDate: row.nextFollowUpAt?.toISOString() }, now);
+    return { daysAway: status.daysAway as number, ...(action ? { overdue: status.state === "overdue" } : {}) };
+  });
+}
+
+/** A stored follow-up that has arrived, on a contact still in the open pipeline. */
+function followUpDue(now: Date) {
+  return and(
+    inArray(contacts.stage, OPEN_PIPELINE),
+    sql`${contacts.nextFollowUpAt} is not null and ${contacts.nextFollowUpAt} <= ${followUpDueBy(now)}`
+  );
 }
 
 /** How a stored activity reads on the screen. The summary is the person's own

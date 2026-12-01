@@ -2,10 +2,10 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, ClipboardCheck, ListTodo } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, ClipboardCheck, ListTodo } from "lucide-react";
 import { useHomeMetrics } from "./metrics-provider";
 import { dueText, greetingParts } from "./hero-text";
-import { attentionIsOverdue } from "@/lib/metrics/attention";
+import { attentionGapNotice, attentionIsOverdue, attentionTotal } from "@/lib/metrics/attention";
 import { getBrokerReviewQueue } from "@/lib/data/adapters/transaction-workspace";
 import { useQuery } from "@/lib/data/hooks";
 import { useSessionUser } from "@/components/layout/session-user";
@@ -37,6 +37,20 @@ function AttentionSummary() {
   }
 
   const items = group.data.items;
+  const gap = attentionGapNotice(group.data);
+  const total = attentionTotal(group.data);
+  if (items.length === 0 && gap) {
+    // One domain failed: an empty list here is not "nothing due".
+    return (
+      <div role="status" className="flex items-center gap-3">
+        <IconWell icon={AlertTriangle} />
+        <div>
+          <p className="text-sm font-semibold">Attention queue incomplete</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{gap}</p>
+        </div>
+      </div>
+    );
+  }
   if (items.length === 0) {
     return (
       <div className="flex items-center gap-3">
@@ -55,11 +69,12 @@ function AttentionSummary() {
       <IconWell icon={ListTodo} />
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">
-          {items.length} {items.length === 1 ? "item needs" : "items need"} attention
+          {total} {total === 1 ? "item needs" : "items need"} attention
           {group.data.overdueCount > 0 ? ` · ${group.data.overdueCount} overdue` : ""}
         </span>
         <span className="mt-1 block truncate text-xs text-muted-foreground">{next.subject} · {attentionIsOverdue(next) && next.daysAway === 0 ? "Overdue today" : dueText(next.daysAway)}</span>
         {next.purpose && <span className="mt-1 block truncate text-xs text-muted-foreground">{next.label} · {next.purpose}</span>}
+        {gap && <span className="mt-1 block text-xs text-status-warn">{gap}</span>}
       </span>
       <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden />
     </Link>

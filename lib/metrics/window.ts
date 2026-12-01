@@ -1,16 +1,20 @@
 /**
  * The time windows every metric is measured against.
  *
- * Deliberately UTC and deliberately explicit. `closing_date`, `closed_date`
- * and `due_date` are `date` columns — a day, with no zone — so the only
- * timezone decision in the whole metrics layer is which day the server calls
- * "today". Making that decision here, once, in UTC, keeps the answer
- * deterministic: the same instant always produces the same month, and the
- * payload reports the `monthStart` it used so the screen can name its window
- * rather than implying one.
+ * Deliberately explicit. `closing_date`, `closed_date` and `due_date` are
+ * `date` columns — a day, with no zone — so the only timezone decision in the
+ * whole metrics layer is which day the server calls "today". The reporting
+ * month is the month of the BUSINESS day (`business-day.ts`), the same day
+ * that stamps `closed_date` when a deal closes. A UTC month rolled over at
+ * 7 or 8 PM Eastern on the last day, so a deal closed that evening was already
+ * outside the "this month" Home was showing. The same instant still always
+ * produces the same month, and the payload reports the `monthStart` it used
+ * so the screen can name its window rather than implying one.
  *
- * Pure and dependency-free, so tests can pin `now` and assert boundaries.
+ * Pure (`Intl` only, via `business-day.ts`), so tests can pin `now` and
+ * assert boundaries.
  */
+import { businessDayKey } from "./business-day.ts";
 
 /** `YYYY-MM-DD` for the UTC day containing this instant. */
 export function dayKey(at: Date): string {
@@ -24,9 +28,14 @@ export interface MonthWindow {
   end: string;
 }
 
+/** Year and zero-based month of the business day containing this instant. */
+function businessMonth(at: Date): { y: number; m: number } {
+  const day = businessDayKey(at);
+  return { y: Number(day.slice(0, 4)), m: Number(day.slice(5, 7)) - 1 };
+}
+
 export function monthWindow(at: Date): MonthWindow {
-  const y = at.getUTCFullYear();
-  const m = at.getUTCMonth();
+  const { y, m } = businessMonth(at);
   const start = new Date(Date.UTC(y, m, 1));
   // Day 0 of the next month is the last day of this one — no 28/30/31 table,
   // and leap years take care of themselves.
@@ -36,8 +45,8 @@ export function monthWindow(at: Date): MonthWindow {
 
 /** The first day of the month `count - 1` months before this one, inclusive. */
 export function monthsBackStart(at: Date, count: number): string {
-  const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - (count - 1), 1));
-  return dayKey(start);
+  const { y, m } = businessMonth(at);
+  return dayKey(new Date(Date.UTC(y, m - (count - 1), 1)));
 }
 
 /** The `YYYY-MM-01` bucket a `YYYY-MM-DD` day belongs to. */
@@ -47,9 +56,10 @@ export function monthBucket(day: string): string {
 
 /** Every month bucket from `start` to the month of `at`, oldest first. */
 export function monthSeries(at: Date, count: number): string[] {
+  const { y, m } = businessMonth(at);
   const out: string[] = [];
   for (let i = count - 1; i >= 0; i--) {
-    out.push(dayKey(new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - i, 1))));
+    out.push(dayKey(new Date(Date.UTC(y, m - i, 1))));
   }
   return out;
 }
