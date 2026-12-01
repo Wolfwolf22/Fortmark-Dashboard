@@ -373,6 +373,13 @@ check("api path is basePath-consistent", apiPath("/api/x").startsWith(`${BASE_PA
       check(`an untrusted origin cannot save: ${JSON.stringify(hostile)}`, !isAllowedOrigin(hostile, prod));
     }
     check("nothing configured fails closed", allowedOrigins({}).length === 0);
+    check("Production keeps the portal origin even if NEXT_PUBLIC_APP_URL is missing",
+      isAllowedOrigin("https://app.fortmark.net", { VERCEL_ENV: "production" }));
+    check("the portal-origin floor applies to Production only",
+      !isAllowedOrigin("https://app.fortmark.net", { VERCEL_ENV: "preview" }) && !isAllowedOrigin("https://app.fortmark.net", {}));
+    for (const hostile of ["https://evil.example", "http://app.fortmark.net", "https://app.fortmark.net.evil.example"]) {
+      check(`the Production floor admits nothing else: ${hostile}`, !isAllowedOrigin(hostile, { VERCEL_ENV: "production" }));
+    }
     const route = readFileSync("app/api/personal-workspace/route.ts", "utf8");
     check("the save route checks the shared origin allowlist, not a literal",
       route.includes('isAllowedOrigin(request.headers.get("origin"))') && !route.includes('"https://app.fortmark.net"'));

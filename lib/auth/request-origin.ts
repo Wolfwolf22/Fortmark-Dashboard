@@ -28,12 +28,21 @@ export function allowedOrigins(env: Record<string, string | undefined> = process
   return Array.from(origins);
 }
 
+/**
+ * The portal origin Production is served from. Before the allowlist existed
+ * this was the only origin a save was accepted from, so Production keeps it
+ * as a floor: a missing or mistyped `NEXT_PUBLIC_APP_URL` must not start
+ * refusing every layout save on the live site.
+ */
+const CANONICAL_PRODUCTION_ORIGIN = "https://app.fortmark.net";
+
 /** Whether a request's `Origin` header is one of `allowedOrigins()`. Absent fails closed. */
 export function isAllowedOrigin(
   origin: string | null | undefined,
   env: Record<string, string | undefined> = process.env
 ): boolean {
   if (!origin) return false;
+  if (env.VERCEL_ENV === "production" && origin === CANONICAL_PRODUCTION_ORIGIN) return true;
   return allowedOrigins(env).includes(origin);
 }
 
