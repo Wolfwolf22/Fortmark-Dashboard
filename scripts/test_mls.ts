@@ -638,6 +638,17 @@ try {
   check("a 404 is 'not found', not a failure", /status === 404\) return undefined/.test(adapter));
   check("the listings screen labels the sample source", readFileSync("app/(app)/listings/page.tsx", "utf8").includes('data?.source === "sample" && <SampleDataNotice />'));
   check("the detail page labels the sample source", readFileSync("app/(app)/listings/[id]/page.tsx", "utf8").includes('listing.source === "sample" && <SampleDataNotice />'));
+  {
+    const index = readFileSync("app/(app)/listings/page.tsx", "utf8");
+    const detail = readFileSync("app/(app)/listings/[id]/page.tsx", "utf8");
+    check("the listings screen restores filters, sort, page and view from the URL and writes them back",
+      index.includes("readListingUrlState(params)") && /writeListingUrlState\([\s\S]{0,200}view, page, sortKey, sortDirection/.test(index) && index.includes("rememberListingsHref("));
+    check("Back to listings returns to the index as it was left, never a bare /listings",
+      detail.includes("listingsReturnHref()") && !detail.includes('href="/listings"'));
+    check("listing dates are shown as calendar days, not in the viewer's timezone",
+      ["listing-summary.tsx", "listing-table.tsx", "price-history.tsx", "comparable-sales.tsx"].every((f) => !/\bformatDate\(/.test(readFileSync(`components/listings/${f}`, "utf8"))) &&
+      readFileSync("components/listings/listing-meta.ts", "utf8").includes('timeZone: "UTC"'));
+  }
   check("an MLS row without a photo never shows a drawn house",
     /source === "sample" \? FALLBACK_PLATE : undefined/.test(readFileSync("components/listings/listing-image.tsx", "utf8")));
   check("the build reports the listings source", /listings MLS_LISTINGS_ENABLED=/.test(readFileSync("scripts/migrate.mjs", "utf8")));
