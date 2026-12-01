@@ -11,8 +11,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { PriceEvent } from "@/lib/data/types";
-import { formatCurrency, formatDate } from "@/lib/utils";
-import { PRICE_EVENT_LABELS } from "./listing-meta";
+import { formatCurrency } from "@/lib/utils";
+import { PRICE_EVENT_LABELS, formatListingDate } from "./listing-meta";
 
 /**
  * Chronological price events for a listing, with each entry's change versus
@@ -56,7 +56,7 @@ export function PriceHistory({ events }: { events: PriceEvent[] }) {
                     className="hover:bg-transparent"
                   >
                     <TableCell className="whitespace-nowrap text-muted-foreground tabular">
-                      {formatDate(event.date)}
+                      {formatListingDate(event.date)}
                     </TableCell>
                     <TableCell className="whitespace-nowrap font-semibold">
                       {PRICE_EVENT_LABELS[event.kind]}

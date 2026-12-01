@@ -18,8 +18,8 @@ import { getComparables } from "@/lib/data/adapters/listings";
 import { useQuery } from "@/lib/data/hooks";
 import { pricePerSqft } from "@/lib/data/listing-sort";
 import type { Listing } from "@/lib/data/types";
-import { formatCurrency, formatDate } from "@/lib/utils";
-import { formatSqft } from "./listing-meta";
+import { formatCurrency } from "@/lib/utils";
+import { formatListingDate, formatSqft } from "./listing-meta";
 
 /**
  * Closed sales comparable to the listing: same type, same city, closed in
@@ -87,7 +87,7 @@ export function ComparableSales({ listing }: { listing: Listing }) {
                         </Link>
                       </TableCell>
                       <TableCell className="text-right tabular">
-                        {comp.closedDate ? formatDate(comp.closedDate) : "—"}
+                        {formatListingDate(comp.closedDate)}
                       </TableCell>
                       <TableCell className="text-right tabular">
                         {comp.closedPrice !== undefined ? formatCurrency(comp.closedPrice) : "—"}

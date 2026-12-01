@@ -198,7 +198,13 @@ const FULL: Row = {
   check("status and type map", l?.status === "closed" && l?.propertyType === "singleFamily");
   check("closed price and date carry", l?.closedPrice === 1250000 && l?.closedDate?.startsWith("2026-08-01") === true);
   check("numbers carry", l?.beds === 4 && l?.baths === 3 && l?.sqft === 2450 && l?.lotSqft === 8500 && l?.yearBuilt === 1998 && l?.daysOnMarket === 24);
-  check("listed date is ISO", l?.listedDate === new Date("2026-06-15").toISOString());
+  check("listed date stays the stated calendar day", l?.listedDate === "2026-06-15");
+  check("close date stays the stated calendar day", l?.closedDate === "2026-08-01");
+  check("price events carry calendar days, not UTC midnight instants",
+    l?.priceHistory[0]?.date === "2026-06-15" && l?.priceHistory[1]?.date === "2026-08-01");
+  check("a date field sent as a timestamp keeps its stated day",
+    toListing({ ...FULL, ListingContractDate: "2026-06-15T00:00:00Z" })?.listedDate === "2026-06-15");
+  check("an impossible calendar day is not invented", toListing({ ...FULL, ListingContractDate: "2026-02-30" })?.listedDate === "");
   check("coordinates carry", l?.coordinates?.lat === 26.15 && l?.coordinates?.lng === -80.12);
   check("source is mls", l?.source === "mls");
   check("agent is absent when the feed does not carry it", l?.listingAgent === undefined);
@@ -632,6 +638,17 @@ try {
   check("a 404 is 'not found', not a failure", /status === 404\) return undefined/.test(adapter));
   check("the listings screen labels the sample source", readFileSync("app/(app)/listings/page.tsx", "utf8").includes('data?.source === "sample" && <SampleDataNotice />'));
   check("the detail page labels the sample source", readFileSync("app/(app)/listings/[id]/page.tsx", "utf8").includes('listing.source === "sample" && <SampleDataNotice />'));
+  {
+    const index = readFileSync("app/(app)/listings/page.tsx", "utf8");
+    const detail = readFileSync("app/(app)/listings/[id]/page.tsx", "utf8");
+    check("the listings screen restores filters, sort, page and view from the URL and writes them back",
+      index.includes("readListingUrlState(params)") && /writeListingUrlState\([\s\S]{0,200}view, page, sortKey, sortDirection/.test(index) && index.includes("rememberListingsHref("));
+    check("Back to listings returns to the index as it was left, never a bare /listings",
+      detail.includes("listingsReturnHref()") && !detail.includes('href="/listings"'));
+    check("listing dates are shown as calendar days, not in the viewer's timezone",
+      ["listing-summary.tsx", "listing-table.tsx", "price-history.tsx", "comparable-sales.tsx"].every((f) => !/\bformatDate\(/.test(readFileSync(`components/listings/${f}`, "utf8"))) &&
+      readFileSync("components/listings/listing-meta.ts", "utf8").includes('timeZone: "UTC"'));
+  }
   check("an MLS row without a photo never shows a drawn house",
     /source === "sample" \? FALLBACK_PLATE : undefined/.test(readFileSync("components/listings/listing-image.tsx", "utf8")));
   check("the build reports the listings source", /listings MLS_LISTINGS_ENABLED=/.test(readFileSync("scripts/migrate.mjs", "utf8")));

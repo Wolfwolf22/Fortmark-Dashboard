@@ -15,9 +15,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { Listing, ListingSortKey, SortDirection } from "@/lib/data/types";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
 import {
   PROPERTY_TYPE_LABELS,
+  formatListingDate,
   formatSqft,
   pricePerSqft,
 } from "./listing-meta";
@@ -146,7 +147,7 @@ export function ListingTable({
                   {listing.daysOnMarket}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right text-muted-foreground tabular">
-                  {listing.listedDate ? formatDate(listing.listedDate) : "—"}
+                  {formatListingDate(listing.listedDate)}
                 </TableCell>
               </TableRow>
             );

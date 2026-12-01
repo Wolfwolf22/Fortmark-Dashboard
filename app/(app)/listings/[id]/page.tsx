@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, Building2, ServerCrash } from "lucide-react";
@@ -13,6 +14,7 @@ import { useQuery } from "@/lib/data/hooks";
 import type { Agent, Listing } from "@/lib/data/types";
 import { ComparableSales } from "@/components/listings/comparable-sales";
 import { ListingGallery } from "@/components/listings/listing-gallery";
+import { listingsReturnHref } from "@/components/listings/listing-meta";
 import { ListingSummary } from "@/components/listings/listing-summary";
 import { PriceHistory } from "@/components/listings/price-history";
 import { SampleDataNotice } from "@/components/listings/sample-data-notice";
@@ -20,6 +22,9 @@ import { SampleDataNotice } from "@/components/listings/sample-data-notice";
 export default function ListingDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? "";
+  // Back to the index as it was left: scope, filters, sort, page and view.
+  const [backHref, setBackHref] = useState("/listings");
+  useEffect(() => setBackHref(listingsReturnHref()), []);
 
   const { data, loading, error, refetch } = useQuery<{
     listing: Listing | undefined;
@@ -35,7 +40,7 @@ export default function ListingDetailPage() {
   return (
     <div className="space-y-6">
       <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href="/listings">
+        <Link href={backHref}>
           <ArrowLeft aria-hidden />
           Back to listings
         </Link>
@@ -64,7 +69,7 @@ export default function ListingDetailPage() {
             description="This listing may have been removed, or the link is out of date."
             action={
               <Button variant="outline" size="sm" asChild>
-                <Link href="/listings">Back to listings</Link>
+                <Link href={backHref}>Back to listings</Link>
               </Button>
             }
           />

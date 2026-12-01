@@ -6,9 +6,14 @@
 import type {
   Listing,
   ListingFilters,
+  ListingSortKey,
   ListingStatus,
   PropertyType,
+  SortDirection,
 } from "@/lib/data/types";
+import { isCalendarDay } from "@/lib/metrics/business-day";
+import { parseListingQuery } from "@/lib/mls/query";
+import { formatDate } from "@/lib/utils";
 
 export const PROPERTY_TYPE_LABELS: Record<PropertyType, string> = {
   singleFamily: "Single family",
@@ -75,6 +80,22 @@ export const PRICE_EVENT_LABELS: Record<
   closed: "Closed",
 };
 
+/**
+ * A listing date as "Nov 14, 2026". MLS dates are calendar days
+ * (`2026-11-14`) and read as that day in every timezone; a timestamp (sample
+ * rows) is shown in the viewer's own day, as before.
+ */
+export function formatListingDate(value: string | undefined): string {
+  if (!value) return "—";
+  if (!isCalendarDay(value)) return formatDate(value);
+  return new Date(`${value}T12:00:00.000Z`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 export const LISTINGS_PAGE_SIZE = 12;
 
 // ---------------------------------------------------------------------------
@@ -136,6 +157,91 @@ export function toListingFilters(
     maxPrice: state.maxPrice === "any" ? undefined : Number(state.maxPrice),
     query: trimmed === "" ? undefined : trimmed,
   };
+}
+
+// ---------------------------------------------------------------------------
+// URL state
+
+/**
+ * What the index writes to `/listings?…` so a refresh, the back button and
+ * "Back to listings" land on the same view. The search text is included: it
+ * is an address or MLS number, and every search already sends it to
+ * `/api/listings?q=`.
+ */
+export interface ListingUrlState {
+  filters: ListingFilterState;
+  view: "grid" | "table";
+  page: number;
+  sortKey: ListingSortKey;
+  sortDirection: SortDirection;
+}
+
+function pick<T extends string>(raw: string | null, allowed: readonly T[], fallback: T): T {
+  return raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
+}
+
+/** Read the URL; anything absent or not offered by the filter row is the default. */
+export function readListingUrlState(params: URLSearchParams): ListingUrlState {
+  const d = DEFAULT_LISTING_FILTER_STATE;
+  const prices = ["any", ...PRICE_STEPS.map((step) => String(step.value))];
+  const query = parseListingQuery(params);
+  return {
+    filters: {
+      status: pick<ListingFilterState["status"]>(params.get("status"), ["all", ...(Object.keys(LISTING_STATUS_LABELS) as ListingStatus[])], d.status),
+      propertyType: pick<ListingFilterState["propertyType"]>(params.get("propertyType"), ["all", ...(Object.keys(PROPERTY_TYPE_LABELS) as PropertyType[])], d.propertyType),
+      city: pick(params.get("city"), ["all", ...LISTING_CITIES], d.city),
+      minBeds: pick(params.get("minBeds"), MIN_BEDS_OPTIONS.map((o) => o.value as ListingFilterState["minBeds"]), d.minBeds),
+      minPrice: pick(params.get("minPrice"), prices, d.minPrice),
+      maxPrice: pick(params.get("maxPrice"), prices, d.maxPrice),
+      query: query.query ?? "",
+    },
+    view: pick(params.get("view"), ["grid", "table"] as const, "grid"),
+    page: query.page,
+    sortKey: query.sortKey,
+    sortDirection: query.sortDirection,
+  };
+}
+
+/** Write the state over `base` (which keeps `office`), omitting defaults. */
+export function writeListingUrlState(state: ListingUrlState, base?: URLSearchParams): URLSearchParams {
+  const p = new URLSearchParams(base);
+  const d = DEFAULT_LISTING_FILTER_STATE;
+  const set = (key: string, value: string, fallback: string) =>
+    value === fallback ? p.delete(key) : p.set(key, value);
+  set("status", state.filters.status, d.status);
+  set("propertyType", state.filters.propertyType, d.propertyType);
+  set("city", state.filters.city, d.city);
+  set("minBeds", state.filters.minBeds, d.minBeds);
+  set("minPrice", state.filters.minPrice, d.minPrice);
+  set("maxPrice", state.filters.maxPrice, d.maxPrice);
+  set("q", state.filters.query.trim(), "");
+  set("view", state.view, "grid");
+  set("page", String(state.page), "1");
+  set("sort", state.sortKey, "listedDate");
+  set("dir", state.sortDirection, "desc");
+  return p;
+}
+
+const RETURN_KEY = "fortmark:listings-return";
+
+/** Remember the index URL for the detail page's "Back to listings". */
+export function rememberListingsHref(href: string): void {
+  try {
+    window.sessionStorage.setItem(RETURN_KEY, href);
+  } catch {
+    // Storage blocked: Back to listings falls back to the bare index.
+  }
+}
+
+/** The index URL last seen in this tab, or the bare index. */
+export function listingsReturnHref(): string {
+  try {
+    const href = window.sessionStorage.getItem(RETURN_KEY);
+    if (href && /^\/listings(\?|$)/.test(href)) return href;
+  } catch {
+    // Storage blocked.
+  }
+  return "/listings";
 }
 
 // ---------------------------------------------------------------------------

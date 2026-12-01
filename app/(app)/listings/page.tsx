@@ -28,7 +28,10 @@ import {
 import {
   DEFAULT_LISTING_FILTER_STATE,
   LISTINGS_PAGE_SIZE,
+  readListingUrlState,
+  rememberListingsHref,
   toListingFilters,
+  writeListingUrlState,
   type ListingFilterState,
 } from "@/components/listings/listing-meta";
 import { SampleDataNotice } from "@/components/listings/sample-data-notice";
@@ -112,7 +115,17 @@ export default function ListingsPage() {
   // request is never for the wrong scope.
   const [scope, setScope] = useState<ListingScope | null>(null);
   useEffect(() => {
-    const fromUrl = scopeFromParam(new URLSearchParams(window.location.search).get("office"));
+    const params = new URLSearchParams(window.location.search);
+    // Filters, sort, page and view come back from the URL with the scope, so
+    // the first request is already for the view the person left.
+    const restored = readListingUrlState(params);
+    setFilterState(restored.filters);
+    setDebouncedQuery(restored.filters.query);
+    setView(restored.view);
+    setPage(restored.page);
+    setSortKey(restored.sortKey);
+    setSortDirection(restored.sortDirection);
+    const fromUrl = scopeFromParam(params.get("office"));
     if (fromUrl) {
       setScope(fromUrl);
       return;
@@ -138,14 +151,30 @@ export default function ListingsPage() {
   const [sortKey, setSortKey] = useState<ListingSortKey>("listedDate");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
 
-  // Debounce the free-text search so the source isn't hit per keystroke.
+  // Debounce the free-text search so the source isn't hit per keystroke. A
+  // query restored from the URL is already settled and keeps its page.
   useEffect(() => {
+    if (filterState.query === debouncedQuery) return;
     const t = setTimeout(() => {
       setDebouncedQuery(filterState.query);
       setPage(1);
     }, 250);
     return () => clearTimeout(t);
-  }, [filterState.query]);
+  }, [filterState.query, debouncedQuery]);
+
+  // Keep the URL in step (replace, as the scope does) so Back from a listing
+  // and "Back to listings" return to this exact view. Not before the scope is
+  // decided: until then the restored state may not have landed.
+  useEffect(() => {
+    if (scope === null) return;
+    const url = new URL(window.location.href);
+    url.search = writeListingUrlState(
+      { filters: { ...filterState, query: debouncedQuery }, view, page, sortKey, sortDirection },
+      url.searchParams
+    ).toString();
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+    rememberListingsHref(url.pathname + url.search);
+  }, [scope, filterState, debouncedQuery, view, page, sortKey, sortDirection]);
 
   // Sorting and paging are resolved by the source, so both are part of the
   // query rather than applied to a page already in hand.
@@ -182,6 +211,11 @@ export default function ListingsPage() {
   const safePage = Math.min(page, pageCount);
   const start = (safePage - 1) * LISTINGS_PAGE_SIZE;
   const rows = useMemo(() => data?.items ?? [], [data]);
+  // A page from the URL can outlast the results (fewer listings now): settle
+  // on the last real page rather than an empty one.
+  useEffect(() => {
+    if (data && !loading && !error && page > pageCount) setPage(pageCount);
+  }, [data, loading, error, page, pageCount]);
 
   const patchFilters = (patch: Partial<ListingFilterState>) => {
     setFilterState((s) => ({ ...s, ...patch }));

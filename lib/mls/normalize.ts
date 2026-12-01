@@ -13,6 +13,7 @@
  *   - Pure: no I/O, importable by tests directly.
  */
 import type { Listing, ListingStatus, PriceEvent, PropertyType } from "../data/types.ts";
+import { isCalendarDay } from "../metrics/business-day.ts";
 
 /** A raw RESO Property record, as Bridge returns it. */
 export type ResoRecord = Record<string, unknown>;
@@ -34,12 +35,27 @@ function numOpt(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
-/** A RESO date (`2026-08-14`) or timestamp, as ISO. Absent stays absent. */
+/** A RESO timestamp, as ISO. Absent stays absent. */
 function isoDate(v: unknown): string | undefined {
   const s = str(v);
   if (!s) return undefined;
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/**
+ * A RESO date-only field (`2026-08-14`), kept as that calendar day. Turning it
+ * into an instant (UTC midnight) would show the day before anywhere west of
+ * UTC. Absent or unreadable stays absent.
+ */
+function calendarDate(v: unknown): string | undefined {
+  const s = str(v);
+  if (!s) return undefined;
+  // The stated day, even when sent with a time; `new Date` would roll an
+  // impossible day (Feb 30) into the next month rather than reject it.
+  const day = s.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}(T|$)/.test(s)) return isCalendarDay(day) ? day : undefined;
+  return isoDate(s)?.slice(0, 10);
 }
 
 /**
@@ -160,12 +176,12 @@ export function toStreetAddress(r: ResoRecord): string {
  */
 export function toPriceHistory(r: ResoRecord): PriceEvent[] {
   const events: PriceEvent[] = [];
-  const listed = isoDate(r.ListingContractDate);
+  const listed = calendarDate(r.ListingContractDate);
   const listPrice = numOpt(r.ListPrice);
   if (listed && listPrice !== undefined) {
     events.push({ date: listed, price: listPrice, kind: "listed" });
   }
-  const closed = isoDate(r.CloseDate);
+  const closed = calendarDate(r.CloseDate);
   const closePrice = numOpt(r.ClosePrice);
   if (closed && closePrice !== undefined) {
     events.push({ date: closed, price: closePrice, kind: "closed" });
@@ -230,7 +246,7 @@ export function toListing(r: ResoRecord, photos: string[] = [], ctx: ListingCont
   // is not when it was listed, and showing it as "Listed" would state a fact
   // the feed never gave (one active Fort Lauderdale listing carries no contract
   // date at all). Empty renders as "—".
-  const listedDate = isoDate(r.ListingContractDate) ?? "";
+  const listedDate = calendarDate(r.ListingContractDate) ?? "";
 
   const agentName = str(r.ListAgentFullName);
 
@@ -259,8 +275,8 @@ export function toListing(r: ResoRecord, photos: string[] = [], ctx: ListingCont
     lotSqft: numOpt(r.LotSizeSquareFeet),
     yearBuilt: numOpt(r.YearBuilt),
     listedDate,
-    closedDate: isoDate(r.CloseDate),
-    expiresDate: isoDate(r.ExpirationDate),
+    closedDate: calendarDate(r.CloseDate),
+    expiresDate: calendarDate(r.ExpirationDate),
     daysOnMarket: numOpt(r.DaysOnMarket),
     agentId: "",
     listingAgent: agentName
