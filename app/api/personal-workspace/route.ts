@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireCaller } from "@/lib/auth/require-caller";
 import { resolveActor } from "@/lib/auth/actor";
 import { profileDatabaseEnabled } from "@/lib/flags";
+import { ORIGIN_NOT_ALLOWED, isAllowedOrigin } from "@/lib/auth/request-origin";
 import { namespaceSchema, workspaceWriteSchema, MAX_WORKSPACE_BYTES } from "@/lib/workspaces/contract";
 import { readWorkspace, writeWorkspace } from "@/lib/workspaces/service";
 export const dynamic="force-dynamic";
@@ -23,7 +24,9 @@ export async function GET(request:Request) {
 export async function PUT(request:Request) {
   const verified=await caller();if(!verified.ok)return verified.response;
   // Same-origin JSON only. No form posts, reflected origins or user identifiers.
-  if(request.headers.get("origin")!=="https://app.fortmark.net" || !request.headers.get("content-type")?.startsWith("application/json"))return fail("Forbidden",403);
+  // The refused origin carries its own code: it is not a sign-in change.
+  if(!isAllowedOrigin(request.headers.get("origin")))return NextResponse.json({error:"This address cannot save to your account",code:ORIGIN_NOT_ALLOWED},{status:403,headers});
+  if(!request.headers.get("content-type")?.startsWith("application/json"))return fail("Forbidden",403);
   try {
     const reader=request.body?.getReader();if(!reader)return fail("Request required",400);
     const chunks:Uint8Array[]=[];let length=0;

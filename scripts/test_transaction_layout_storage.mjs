@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const temporary = mkdtempSync(join(tmpdir(), "fortmark-transaction-layout-"));
 const entry = String.raw`
 import assert from 'node:assert/strict';
-import {PersonalStorage,activatePersonalStorage,getPersonalStorage} from './lib/workspaces/personal-storage';
+import {PersonalStorage,activatePersonalStorage,getPersonalStorage,personalStoragePhase,subscribePersonalStorage} from './lib/workspaces/personal-storage';
 import {connectTransactionLayoutStorage,useTransactionLayoutStore} from './lib/stores/transaction-layout';
 import {connectLayoutStorage,useLayoutStore,DEFAULT_WIDGET_ORDER} from './lib/stores/layout';
 import {defaultTransactionLayout,normalizeTransactionLayout,moveVisibleSection} from './lib/transactions/layout-domain';
@@ -202,6 +202,22 @@ await check('a response for the wrong signed-in account invalidates instead of a
 for(const status of [401,403])await check('HTTP'+status+' on save invalidates and clears the account layout',async()=>{
   const server=backend(),normal=server.transport(A),instance=storage(server,A,'transaction-layout',(url,options)=>options?.method==='PUT'?Promise.resolve(Response.json({error:'No access'},{status})):normal(url,options));
   connectTransactionLayoutStorage(instance);await instance.load();state().setOrder('realEstate',estate);await instance.flush();assert.equal(state().status.phase,'signed-out');assert.deepEqual(state().layout,defaults);assert.equal(instance.dirty,false);
+});
+await check('a refused page origin on save is a save error that keeps the draft, not a sign-in change',async()=>{
+  const server=backend(),normal=server.transport(A);let refuse=true;
+  const instance=storage(server,A,'transaction-layout',(url,options)=>options?.method==='PUT'&&refuse?Promise.resolve(Response.json({error:'This address cannot save to your account',code:'origin_not_allowed'},{status:403})):normal(url,options));
+  connectTransactionLayoutStorage(instance);await instance.load();state().setOrder('realEstate',estate);await instance.flush();
+  assert.equal(state().status.phase,'error');assert.match(state().status.message,/this address cannot save/);assert.equal(instance.dirty,true);assert.deepEqual(state().layout.realEstate,estate);
+  refuse=false;await state().retry();assert.equal(state().status.phase,'ready');assert.equal(instance.dirty,false);
+  assert.deepEqual(JSON.parse(server.rows.get(server.key(A,'transaction-layout')).data.layout).realEstate,estate);
+});
+await check('the active personal storage phase is observable until its saved values arrive',async()=>{
+  const server=backend(),home=storage(server,A,'dashboard-layout');let calls=0;const stop=subscribePersonalStorage(()=>calls++);
+  try{
+    assert.equal(personalStoragePhase(),'loading');activatePersonalStorage(home);assert.equal(personalStoragePhase(),'loading');
+    await home.load();assert.equal(personalStoragePhase(),'ready');assert.ok(calls>=2,'subscribers were not told the phase changed');
+    activatePersonalStorage(null);assert.equal(personalStoragePhase(),'loading');
+  }finally{stop();}
 });
 await check('wrong-account save acknowledgement never marks a local layout saved',async()=>{
   const server=backend(),normal=server.transport(A),instance=storage(server,A,'transaction-layout',(url,options)=>options?.method==='PUT'?Promise.resolve(Response.json({userId:B,revision:1})):normal(url,options));
