@@ -17,7 +17,9 @@
  * Run: npm run test:metrics
  */
 import { readFileSync } from "node:fs";
-import { brokerageMetrics } from "../lib/metrics/service.ts";
+import { brokerageMetrics, combineAttention, type AttentionPart } from "../lib/metrics/service.ts";
+import { attentionGapNotice, attentionTotal } from "../lib/metrics/attention.ts";
+import type { AttentionItem } from "../lib/metrics/types.ts";
 import {
   available,
   unavailableAs,
@@ -94,7 +96,17 @@ check("a 31-day month ends on the 31st", monthWindow(new Date("2026-01-14T00:00:
 check("February is 28 days in a common year", monthWindow(new Date("2026-02-05T00:00:00Z")).end === "2026-02-28");
 check("February is 29 days in a leap year", monthWindow(new Date("2028-02-05T00:00:00Z")).end === "2028-02-29");
 check("the window does not shift with the hour of the run",
-  monthWindow(new Date("2026-09-01T00:00:00Z")).start === monthWindow(new Date("2026-09-30T23:59:59Z")).start);
+  monthWindow(new Date("2026-09-01T04:00:00Z")).start === monthWindow(new Date("2026-10-01T03:59:59Z")).start);
+// closed_date is stamped with the New York business day. A UTC month rolled
+// over at 7-8 PM Eastern, so a deal closed that evening fell outside the
+// "this month" Home was already showing.
+check("the reporting month is the business day's month, not the UTC month",
+  monthWindow(new Date("2026-12-01T02:00:00Z")).start === "2026-11-01" &&
+    monthSeries(new Date("2026-12-01T02:00:00Z"), 1)[0] === "2026-11-01" &&
+    monthsBackStart(new Date("2026-12-01T02:00:00Z"), 1) === "2026-11-01" &&
+    monthWindow(new Date("2026-12-01T05:00:00Z")).start === "2026-12-01");
+check("the new-leads month starts at business midnight, not UTC midnight",
+  code("lib/contacts/metrics.ts").includes("businessDayStart(monthWindow(now).start)"));
 check("the series crosses a year boundary backwards", (() => {
   const series = monthSeries(new Date("2026-02-10T00:00:00Z"), 4);
   return series.join(",") === "2025-11-01,2025-12-01,2026-01-01,2026-02-01";
@@ -306,6 +318,47 @@ check("a broken source never produces a zeroed dashboard",
 check("a broken source never produces sample figures", BROKEN.source === "database");
 check("a broken source does not throw the page away",
   typeof BROKEN.generatedAt === "string" && BROKEN.monthStart === "2026-09-01");
+
+// --- Needs attention: partial domains and uncapped counts ------------------------------
+{
+  const item = (id: string, daysAway: number): AttentionItem => ({
+    id, kind: daysAway < 0 ? "deadline_overdue" : "deadline_soon", label: "Inspection", subject: id,
+    dueDate: "2026-09-21", daysAway, href: "/transactions",
+  });
+  const contactsOnly = combineAttention(unavailableAs<AttentionPart>("unavailable"), available({ items: [], counts: { total: 0, overdue: 0, soon: 0 } }));
+  check("one failed domain does not read as nothing due",
+    contactsOnly.availability === "available" && contactsOnly.data.items.length === 0 &&
+      contactsOnly.data.sources?.transactions === "unavailable" &&
+      attentionGapNotice(contactsOnly.data) === "Transaction deadlines could not be loaded, so this list may be incomplete. Refresh to retry.");
+  const switchedOff = combineAttention(unavailableAs<AttentionPart>("not_configured"), available({ items: [], counts: { total: 0, overdue: 0, soon: 0 } }));
+  check("a switched-off domain is a choice, not a gap", switchedOff.availability === "available" && attentionGapNotice(switchedOff.data) === null);
+  const capped = combineAttention(
+    available({ items: Array.from({ length: 50 }, (_, i) => item(`d${i}`, -3)), counts: { total: 82, overdue: 70, soon: 12 } }),
+    available({ items: [item("c1", 0)], counts: { total: 1, overdue: 0, soon: 1 } })
+  );
+  check("overdue and due-soon counts cover the whole queue, not the listed rows",
+    capped.availability === "available" && capped.data.overdueCount === 70 && capped.data.soonCount === 13 &&
+      attentionTotal(capped.data) === 83 && capped.data.items.length === 51);
+  const hero = code("components/home/home-hero.tsx"), widget = code("components/home/widgets/compliance.tsx");
+  check("Home says the queue is incomplete instead of empty when a domain failed",
+    [hero, widget].every((src) => src.includes("attentionGapNotice(") && /items\.length === 0 && gap/.test(src)));
+}
+
+// --- The reporting clock -------------------------------------------------------------
+check("'now' is read when used, never frozen at module load", (() => {
+  const dates = code("lib/dates.ts");
+  return /export const now = \(\) => \{\s*const d = new Date\(\)/.test(dates) && !/HOUR_ANCHOR/.test(dates);
+})());
+check("an open tab recomputes its period when the day turns", (() => {
+  const store = code("lib/stores/date-range.ts");
+  return store.includes('addEventListener("focus"') && store.includes('"visibilitychange"') &&
+    /refresh: \(\) =>[\s\S]{0,160}rangeFromPreset\(get\(\)\.preset\)/.test(store) &&
+    /useMemo\(\(\) => \(override \? rangeFromPreset\(override\) : null\), \[override, day\]\)/.test(code("components/home/use-widget-period.ts"));
+})());
+check("an overdue close date reads as overdue, never as negative days", (() => {
+  const src = widgetSource("transactions-table");
+  return src.includes("{-days}d overdue") && src.includes("text-status-warn") && !src.includes("useState(() => new Date())");
+})());
 
 // --- Fixture mode ----------------------------------------------------------------------
 check("fixture mode is off unless explicitly set to 1",

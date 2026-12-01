@@ -348,7 +348,7 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
   check("closing stamps the closed date", /closedDate: to === "closed" \? today/.test(service));
   check("out of scope is answered like not found", /reason: "not_found"/.test(service) && stage.includes('status: 404'));
   check("a refused move is 409, not silence", /reason: "invalid_transition"/.test(service) && stage.includes("failure(result.reason)") && /case "invalid_transition"[\s\S]*?status: 409/.test(readFileSync("lib/transactions/http.ts", "utf8")));
-  check("the list route caps its rows", /MAX_LIST_ROWS/.test(service) && /\.limit\(MAX_LIST_ROWS\)/.test(service));
+  check("the list route caps its rows", /MAX_LIST_ROWS/.test(service) && /\.limit\(MAX_LIST_ROWS \+ 1\)/.test(service) && /truncated = fetched\.length > MAX_LIST_ROWS/.test(service));
   check("validation errors name fields, never values", /fields \}/.test(list) && !/parsed\.error\.issues\.map\(\(i\) => i\.message/.test(list));
   check("the adapter asks the server which source is live", adapter.includes('"/api/transactions/source"'));
   check("the adapter converts dollars to cents before they leave the browser", adapter.includes("Math.round(input.contractPrice * 100)"));
@@ -378,7 +378,7 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
   check("the private search route authenticates first",
     searchRoute.indexOf("await requireCaller()") < searchRoute.indexOf("request.json()"));
   check("the private search route runs the same authorized service",
-    searchRoute.includes("listTransactions(actor.ctx, filters, range)") &&
+    searchRoute.includes("listTransactionPage(actor.ctx, filters, range)") &&
       searchRoute.includes("actorOrResponse(caller.clerkUserId)"));
   check("both paths share one filter validator",
     listRoute.includes("parseTransactionFilters") && searchRoute.includes("parseTransactionFilters"));
@@ -397,7 +397,7 @@ check("every stage has a screen label", ALL_STAGES.every((s) => TRANSACTION_STAG
   const page = readFileSync("app/(app)/transactions/page.tsx", "utf8");
   const code = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   check("the transactions page does not read the global reporting period", !/useDateRange|date-range/.test(code));
-  check("the transactions page asks for deals without a date window", !/getTransactions\([\s\S]{0,200}\brange\b/.test(code));
+  check("the transactions page asks for deals without a date window", !/getTransaction(?:s|Page)\([\s\S]{0,200}\brange\b/.test(code));
   check("the adapter still supports a window for callers that pass one", /if \(range\) \{[\s\S]{0,120}fields\.from/.test(readFileSync("lib/data/adapters/transactions.ts", "utf8")));
 }
 

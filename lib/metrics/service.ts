@@ -30,22 +30,24 @@ import { contactsDatabaseEnabled, transactionsDatabaseEnabled, type EnvLike } fr
 import {
   transactionActivity,
   transactionAttention,
+  transactionAttentionCounts,
   transactionLeaderboard,
   transactionMetrics,
 } from "../transactions/metrics.ts";
-import { contactActivity, contactAttention, contactMetrics } from "../contacts/metrics.ts";
+import { contactActivity, contactAttention, contactAttentionTiming, contactMetrics } from "../contacts/metrics.ts";
 import { DEADLINE_SOON_DAYS } from "../transactions/metrics.ts";
 import {
   available,
   unavailableAs,
   type ActivityItem,
+  type AttentionCounts,
   type AttentionItem,
   type BrokerageMetrics,
   type MetricAvailability,
   type MetricGroup,
 } from "./types.ts";
 import { monthWindow } from "./window.ts";
-import { attentionIsOverdue, compareAttention } from "./attention.ts";
+import { compareAttention, countAttention } from "./attention.ts";
 
 /** How many events the Home feed carries. Enough to be useful, not a log. */
 export const ACTIVITY_LIMIT = 8;
@@ -139,8 +141,14 @@ export async function brokerageMetrics(
     await Promise.all([
       attempt(txnResolution, (ctx) => transactionMetrics(ctx, now)),
       attempt(contactResolution, (ctx) => contactMetrics(ctx, now)),
-      attempt(txnResolution, (ctx) => transactionAttention(ctx, now)),
-      attempt(contactResolution, (ctx) => contactAttention(ctx, now)),
+      attempt(txnResolution, async (ctx) => {
+        const [items, counts] = await Promise.all([transactionAttention(ctx, now), transactionAttentionCounts(ctx, now)]);
+        return { items, counts };
+      }),
+      attempt(contactResolution, async (ctx) => {
+        const [items, timing] = await Promise.all([contactAttention(ctx, now), contactAttentionTiming(ctx, now)]);
+        return { items, counts: countAttention(timing, DEADLINE_SOON_DAYS) };
+      }),
       attempt(txnResolution, (ctx) => transactionActivity(ctx, ACTIVITY_LIMIT)),
       attempt(contactResolution, (ctx) => contactActivity(ctx, ACTIVITY_LIMIT)),
       privileged
@@ -199,17 +207,24 @@ async function listingMetrics(env: EnvLike): Promise<MetricGroup<{ activeCount: 
   }
 }
 
+/** One domain's listed attention rows, and its totals over the whole queue. */
+export interface AttentionPart {
+  items: AttentionItem[];
+  counts: AttentionCounts;
+}
+
 /**
  * Attention items from both domains, merged.
  *
  * Available when either domain answered — a live transaction domain should
  * still surface its deadlines while contacts are off. Only when neither can
  * answer does the section report the reason, preferring the more specific of
- * the two.
+ * the two. When only one answered, `sources` says which did not, so the
+ * screen can say the list is incomplete instead of "nothing needs attention".
  */
-function combineAttention(
-  fromTransactions: MetricGroup<AttentionItem[]>,
-  fromContacts: MetricGroup<AttentionItem[]>
+export function combineAttention(
+  fromTransactions: MetricGroup<AttentionPart>,
+  fromContacts: MetricGroup<AttentionPart>
 ): BrokerageMetrics["attention"] {
   if (fromTransactions.availability !== "available" && fromContacts.availability !== "available") {
     return unavailableAs(
@@ -218,14 +233,18 @@ function combineAttention(
         : fromTransactions.availability
     );
   }
-  const items = orderAttention([
-    ...(fromTransactions.data ?? []),
-    ...(fromContacts.data ?? []),
-  ]);
+  const parts = [fromTransactions.data, fromContacts.data].filter((part): part is AttentionPart => Boolean(part));
+  const items = orderAttention(parts.flatMap((part) => part.items));
+  const sum = (key: keyof AttentionCounts) => parts.reduce((n, part) => n + part.counts[key], 0);
   return available({
     items,
-    overdueCount: items.filter(attentionIsOverdue).length,
-    soonCount: items.filter((i) => !attentionIsOverdue(i) && i.daysAway <= DEADLINE_SOON_DAYS).length,
+    // Counted over each whole queue, not the listed rows: a domain lists a
+    // bounded number, and a count taken from a cut list is a smaller number
+    // presented as the total.
+    overdueCount: sum("overdue"),
+    soonCount: sum("soon"),
+    totalCount: Math.max(sum("total"), items.length),
+    sources: { transactions: fromTransactions.availability, contacts: fromContacts.availability },
   });
 }
 

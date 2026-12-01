@@ -21,14 +21,17 @@ import type { DateRange, DateRangePreset } from "./data/types.ts";
  * more than the time had to import the fabricated brokerage to get it — and
  * that import is exactly what the mock-leak invariant needs to be able to
  * forbid outright. The clock is not sample data; it belongs here.
+ *
+ * Read at call time, never at module load. A module is evaluated once per tab
+ * (and once per warm server instance), so an anchor captured there froze the
+ * day: a dashboard left open across midnight kept asking for yesterday, and
+ * "This month" kept meaning last month until a hard reload.
  */
-const HOUR_ANCHOR = (() => {
+export const now = () => {
   const d = new Date();
   d.setMinutes(0, 0, 0);
   return d;
-})();
-
-export const now = () => new Date(HOUR_ANCHOR);
+};
 
 export const PRESET_LABELS: Record<DateRangePreset, string> = {
   today: "Today",

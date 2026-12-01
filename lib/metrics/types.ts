@@ -136,10 +136,27 @@ export interface AttentionItem {
   href: string;
 }
 
+/** Totals for a whole attention queue, independent of how many rows are listed. */
+export interface AttentionCounts {
+  total: number;
+  overdue: number;
+  soon: number;
+}
+
 export interface AttentionMetrics {
+  /** The listed rows. Each domain lists a bounded number; see `totalCount`. */
   items: AttentionItem[];
+  /** Counted over every item that needs attention, not only the listed rows. */
   overdueCount: number;
   soonCount: number;
+  /** Every item that needs attention, listed or not. Absent: read `items.length`. */
+  totalCount?: number;
+  /**
+   * Each domain's own availability. The section is available when either
+   * domain answered, so a domain that failed contributes no rows, and an empty
+   * list then does not mean nothing is due. Absent: both answered.
+   */
+  sources?: { transactions: MetricAvailability; contacts: MetricAvailability };
 }
 
 // --- Recent activity ---------------------------------------------------------

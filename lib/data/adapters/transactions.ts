@@ -8,6 +8,7 @@
  * board, table and drawer see one shape either way, and every row carries
  * the `source` it came from.
  */
+import { format } from "date-fns";
 import { apiPath } from "@/lib/routes";
 import {
   createSampleTransaction,
@@ -23,6 +24,7 @@ import type {
 } from "../types";
 import { delay } from "./latency";
 import type { CloseAcknowledgement } from "../../transactions/close-acknowledgement";
+import { calendarDayIso } from "../../transactions/calendar-days";
 
 /** A failed call, carrying the server's coarse reason for the UI to name. */
 export class TransactionsError extends Error {
@@ -77,32 +79,45 @@ export async function getTransactions(
   filters?: TransactionFilters,
   range?: DateRange
 ): Promise<Transaction[]> {
+  return (await getTransactionPage(filters, range)).items;
+}
+
+/**
+ * The same list, with whether the server's row cap cut it short. A screen
+ * that can be truncated reads this one so it can say so.
+ */
+export async function getTransactionPage(
+  filters?: TransactionFilters,
+  range?: DateRange
+): Promise<{ items: Transaction[]; truncated: boolean }> {
   if ((await getTransactionSource()) === "sample") {
     await delay();
-    if(filters?.deleted)return [];
-    return listSampleTransactions(filters, range);
+    if(filters?.deleted)return { items: [], truncated: false };
+    return { items: listSampleTransactions(filters, range), truncated: false };
   }
   const fields: Record<string, string> = {};
   if (filters?.stage?.length) fields.stage = filters.stage.join(",");
   if (filters?.side?.length) fields.side = filters.side.join(",");
   if(filters?.deleted)fields.deleted="1";
   if (filters?.query) fields.q = filters.query;
+  // The calendar days the person picked, at noon UTC: the same day in every
+  // US timezone, so the server's business-day reading cannot move an edge.
   if (range) {
-    fields.from = range.from.toISOString();
-    fields.to = range.to.toISOString();
+    fields.from = calendarDayIso(format(range.from, "yyyy-MM-dd"))!;
+    fields.to = calendarDayIso(format(range.to, "yyyy-MM-dd"))!;
   }
 
   // A deal search term is a property address. It never travels in a URL, for
   // the same reason a contact's name does not — see the POST search route.
-  const { items } = filters?.query
-    ? await request<{ items: Transaction[] }>("/api/transactions/search", {
+  const { items, truncated } = filters?.query
+    ? await request<{ items: Transaction[]; truncated?: boolean }>("/api/transactions/search", {
         method: "POST",
         body: JSON.stringify(fields),
       })
-    : await request<{ items: Transaction[] }>(
+    : await request<{ items: Transaction[]; truncated?: boolean }>(
         `/api/transactions${new URLSearchParams(fields).toString() ? `?${new URLSearchParams(fields)}` : ""}`
       );
-  return items;
+  return { items, truncated: truncated === true };
 }
 
 export async function getTransaction(id: string): Promise<Transaction | undefined> {

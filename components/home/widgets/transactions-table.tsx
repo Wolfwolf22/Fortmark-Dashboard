@@ -25,8 +25,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { WidgetCard, useWidgetExpanded } from "@/components/widgets/widget-card";
-import { getTransactions } from "@/lib/data/adapters/transactions";
+import { getTransactionPage } from "@/lib/data/adapters/transactions";
 import { useQuery } from "@/lib/data/hooks";
+import { useDateRange } from "@/lib/stores/date-range";
 import { SIDE_SHORT } from "@/components/transactions/txn-shared";
 import {
   TRANSACTION_STAGES,
@@ -101,7 +102,7 @@ export default function TransactionsTableWidget() {
 
   const { data, loading, error } = useQuery(
     () =>
-      getTransactions(
+      getTransactionPage(
         {
           stage:
             stageChoice === "active"
@@ -128,7 +129,8 @@ export default function TransactionsTableWidget() {
         presetOverridden={overridden}
       >
         <TransactionsBody
-          rows={data}
+          rows={data?.items}
+          truncated={data?.truncated ?? false}
           loading={loading}
           error={error}
           stageChoice={stageChoice}
@@ -148,6 +150,7 @@ export default function TransactionsTableWidget() {
 
 function TransactionsBody({
   rows,
+  truncated,
   loading,
   error,
   stageChoice,
@@ -155,6 +158,8 @@ function TransactionsBody({
   onOpenTransaction,
 }: {
   rows: Transaction[] | undefined;
+  /** The server's row cap cut the list short; the count below is not the whole period. */
+  truncated: boolean;
   loading: boolean;
   error: Error | null;
   stageChoice: StageChoice;
@@ -166,8 +171,10 @@ function TransactionsBody({
   const [sortKey, setSortKey] = React.useState<SortKey>("closeDate");
   const [sortDir, setSortDir] = React.useState<SortDir>("asc");
   const [page, setPage] = React.useState(0);
-  // Stable per mount; rows only render after the client-side fetch resolves.
-  const [now] = React.useState(() => new Date());
+  // Stable until the day turns; rows only render after the client-side fetch
+  // resolves. A widget left open overnight must not count from yesterday.
+  const day = useDateRange((s) => s.day);
+  const now = React.useMemo(() => new Date(), [day]);
 
   React.useEffect(() => setPage(0), [stageChoice]);
 
@@ -341,6 +348,9 @@ function TransactionsBody({
                 <TableCell className="tabular whitespace-nowrap text-right">
                   {t.stage === "closed" || days === null ? (
                     <span className="text-muted-foreground">—</span>
+                  ) : days < 0 ? (
+                    // A passed close date on a live file is overdue, not "-5d".
+                    <span className="font-semibold text-status-warn">{-days}d overdue</span>
                   ) : (
                     `${days}d`
                   )}
@@ -353,11 +363,17 @@ function TransactionsBody({
           })}
         </TableBody>
       </Table>
+      {truncated && sorted.length <= pageSize && (
+        <p className="text-micro mt-3 border-t border-border pt-3">
+          More files match than are loaded. Narrow the stage or period.
+        </p>
+      )}
       {sorted.length > pageSize && (
         <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
           <p className="text-micro tabular">
             Showing {start + 1}–{Math.min(start + pageSize, sorted.length)} of{" "}
             {sorted.length}
+            {truncated ? " loaded · more match; narrow the stage or period" : ""}
           </p>
           <div className="flex items-center gap-1">
             <Button

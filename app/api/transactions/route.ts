@@ -3,7 +3,7 @@ import { requireCaller } from "@/lib/auth/require-caller";
 import { listSampleTransactions } from "@/lib/data/sample-transactions";
 import { createTransactionSchema } from "@/lib/transactions/domain";
 import { actorOrResponse, failure, NO_STORE, transactionsSource, unexpected, readTransactionBody } from "@/lib/transactions/http";
-import { createTransaction, listTransactions } from "@/lib/transactions/service";
+import { createTransaction, listTransactionPage } from "@/lib/transactions/service";
 import { parseTransactionFilters } from "@/lib/transactions/filters";
 
 export const runtime = "nodejs";
@@ -37,8 +37,8 @@ export async function GET(request: NextRequest) {
   const actor = await actorOrResponse(caller.clerkUserId);
   if (!actor.ok) return actor.response;
   try {
-    const items = await listTransactions(actor.ctx, filters, range);
-    return NextResponse.json({ items }, { headers: NO_STORE });
+    const { items, truncated } = await listTransactionPage(actor.ctx, filters, range);
+    return NextResponse.json({ items, truncated }, { headers: NO_STORE });
   } catch (error) {
     return unexpected(error);
   }

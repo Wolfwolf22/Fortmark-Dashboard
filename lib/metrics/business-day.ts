@@ -15,8 +15,8 @@
  * becomes a per-brokerage setting.
  *
  * Follow-ups, showings and transaction deadline attention use this business
- * day. Reporting month windows retain their explicit UTC-day definition
- * (`window.ts`), separate from operational due-today decisions.
+ * day, and so do the reporting month windows (`window.ts`), so a deal stamped
+ * closed on the last evening of a month counts in that month.
  *
  * Pure and dependency-free (`Intl` only), so tests can pin instants on either
  * side of a day boundary and of a daylight-saving change.

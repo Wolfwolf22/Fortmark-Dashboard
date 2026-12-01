@@ -10,7 +10,7 @@ import { MetricState } from "@/components/home/metric-state";
 import { useHomeMetrics } from "@/components/home/metrics-provider";
 import type { AttentionItem, AttentionMetrics } from "@/lib/metrics/types";
 import { BUSINESS_TIME_ZONE, formatCalendarDayShort } from "@/lib/metrics/business-day";
-import { attentionHint, attentionIsOverdue } from "@/lib/metrics/attention";
+import { attentionGapNotice, attentionHint, attentionIsOverdue, attentionTotal } from "@/lib/metrics/attention";
 import { formatNextActionDueAt } from "@/lib/contacts/next-action";
 
 const COLLAPSED_ROWS = 6;
@@ -73,6 +73,20 @@ function toneFor(item: AttentionItem): "warn" | "neutral" {
 function AttentionBody({ data }: { data: AttentionMetrics }) {
   const expanded = useWidgetExpanded();
   const items = data.items;
+  const gap = attentionGapNotice(data);
+  const total = attentionTotal(data);
+
+  if (items.length === 0 && gap) {
+    // One domain failed: its rows are missing, so this is not "nothing due".
+    return (
+      <EmptyState
+        icon={ShieldAlert}
+        title="Needs attention is incomplete"
+        description={gap}
+        className="py-7"
+      />
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -89,6 +103,7 @@ function AttentionBody({ data }: { data: AttentionMetrics }) {
 
   return (
     <div>
+      {gap && <p role="status" className="mb-3 text-xs leading-relaxed text-status-warn">{gap}</p>}
       <ul className="divide-y divide-border">
         {visible.map((item) => (
           <li key={item.id}>
@@ -122,9 +137,7 @@ function AttentionBody({ data }: { data: AttentionMetrics }) {
         {data.overdueCount > 0
           ? `${data.overdueCount} overdue · ${data.soonCount} due within the week`
           : `${data.soonCount} due within the week`}
-        {!expanded && items.length > COLLAPSED_ROWS
-          ? ` · showing ${visible.length} of ${items.length}`
-          : ""}
+        {visible.length < total ? ` · showing ${visible.length} of ${total}` : ""}
       </p>
     </div>
   );

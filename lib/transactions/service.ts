@@ -48,7 +48,7 @@ import {
   toTransaction,
   type CreateTransactionInput,
 } from "./domain.ts";
-import { canTransition, isTerminalStage, isStage } from "./stages.ts";
+import { canTransition, isTerminalStage, isStage, TERMINAL_STAGES } from "./stages.ts";
 import { checklistRequiredStages, checklistBlockers, checklistMissingStages } from "./checklist-domain.ts";
 import { createGeneralContractorTransaction } from "./gc-service.ts";
 
@@ -158,12 +158,11 @@ async function bundle(db: Db, rows: TransactionRow[], now: Date): Promise<Transa
   );
 }
 
-function toDateOnly(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
 /** Cap on rows returned to a screen. The UI pages within it. */
 export const MAX_LIST_ROWS = 200;
+
+/** Terminal files sort after live ones, newest exit first, so a cap drops old history, not current work. */
+const TERMINAL_SQL = sql.raw(`(${TERMINAL_STAGES.map((stage) => `'${stage}'`).join(", ")})`);
 
 export async function listTransactions(
   ctx: { actor: Actor; db: Db },
@@ -171,14 +170,32 @@ export async function listTransactions(
   range?: DateRange,
   now: Date = new Date()
 ): Promise<Transaction[]> {
+  return (await listTransactionPage(ctx, filters, range, now)).items;
+}
+
+/**
+ * The list, and whether the cap cut it short.
+ *
+ * `truncated` is a disclosure: a screen that shows 200 rows of 260 must be
+ * able to say so rather than present the 200 as the whole book.
+ */
+export async function listTransactionPage(
+  ctx: { actor: Actor; db: Db },
+  filters: TransactionFilters = {},
+  range?: DateRange,
+  now: Date = new Date()
+): Promise<{ items: Transaction[]; truncated: boolean }> {
   const clauses = [visibleTo(ctx.actor, Boolean(filters.deleted)), transactionActorGuard(ctx.actor)];
   if (filters.deleted) clauses.push(sql`${transactions.deletedAt} is not null`);
   if (filters.stage?.length) clauses.push(inArray(transactions.stage, filters.stage));
   if (filters.side?.length) clauses.push(inArray(transactions.side, filters.side));
   if (filters.agentId && isPrivileged(ctx.actor)) clauses.push(eq(transactions.agentUserId, filters.agentId));
   if (range) {
-    const from = toDateOnly(range.from);
-    const to = toDateOnly(range.to);
+    // Contract and closing dates are calendar days, so the window is reduced
+    // to business days too. A UTC slice turned a Florida "end of today" into
+    // tomorrow and counted tomorrow's closings as today's.
+    const from = calendarDayKey(range.from);
+    const to = calendarDayKey(range.to);
     // In the period when it went under contract or is due to close in it.
     clauses.push(
       or(
@@ -198,14 +215,21 @@ export async function listTransactions(
       )!
     );
   }
-  const rows = await ctx.db
+  const fetched = await ctx.db
     .select()
     .from(transactions)
     .where(and(...clauses))
-    .orderBy(sql`${transactions.closingDate} asc nulls last`, desc(transactions.createdAt))
-    .limit(MAX_LIST_ROWS);
+    .orderBy(
+      sql`(${transactions.stage} in ${TERMINAL_SQL}) asc`,
+      sql`case when ${transactions.stage} in ${TERMINAL_SQL} then null else ${transactions.closingDate} end asc nulls last`,
+      sql`case when ${transactions.stage} in ${TERMINAL_SQL} then coalesce(${transactions.closedDate}, ${transactions.closingDate}) end desc nulls last`,
+      desc(transactions.createdAt)
+    )
+    // One row past the cap says whether there is more, without a second count.
+    .limit(MAX_LIST_ROWS + 1);
+  const truncated = fetched.length > MAX_LIST_ROWS, rows = truncated ? fetched.slice(0, MAX_LIST_ROWS) : fetched;
   const values = await bundle(ctx.db, rows, now), readable = await stillReadable(ctx, rows, Boolean(filters.deleted));
-  return values.filter(value => readable.has(value.id));
+  return { items: values.filter(value => readable.has(value.id)), truncated };
 }
 
 export async function getTransaction(

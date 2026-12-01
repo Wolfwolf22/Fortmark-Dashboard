@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireCaller } from "@/lib/auth/require-caller";
 import { listSampleTransactions } from "@/lib/data/sample-transactions";
 import { actorOrResponse, NO_STORE, transactionsSource, unexpected } from "@/lib/transactions/http";
-import { listTransactions } from "@/lib/transactions/service";
+import { listTransactionPage } from "@/lib/transactions/service";
 import { parseTransactionFilters } from "@/lib/transactions/filters";
 
 export const runtime = "nodejs";
@@ -45,8 +45,8 @@ export async function POST(request: Request) {
   const actor = await actorOrResponse(caller.clerkUserId);
   if (!actor.ok) return actor.response;
   try {
-    const items = await listTransactions(actor.ctx, filters, range);
-    return NextResponse.json({ items }, { headers: NO_STORE });
+    const { items, truncated } = await listTransactionPage(actor.ctx, filters, range);
+    return NextResponse.json({ items, truncated }, { headers: NO_STORE });
   } catch (error) {
     return unexpected(error);
   }
