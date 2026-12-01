@@ -103,7 +103,8 @@ export const importRawRowSchema = z.object({ rowNumber: z.number().int().min(1).
 const uniqueRows = (rows: { rowNumber: number }[]) => new Set(rows.map(row => row.rowNumber)).size === rows.length;
 export const importPreviewInputSchema = z.object({ rows: z.array(importRawRowSchema).min(1).max(IMPORT_LIMITS.rows).refine(uniqueRows, "Row numbers must be unique") }).strict();
 export type ImportPreviewInput = z.infer<typeof importPreviewInputSchema>;
-export interface ImportPreviewRow { rowNumber: number; values: ImportRawValues; normalized: ImportValues; errors: ImportFieldError[]; candidates: DuplicateMatch[]; candidateHasMore?: boolean; fileDuplicates: number[]; reviewFingerprint: string; recommendedDecision: "add" | "skip" }
+/** For an engaged stage, `engagementReadyIds` lists the shown matches that may take it: already there, or holding a current engagement PDF. */
+export interface ImportPreviewRow { rowNumber: number; values: ImportRawValues; normalized: ImportValues; errors: ImportFieldError[]; candidates: DuplicateMatch[]; candidateHasMore?: boolean; fileDuplicates: number[]; reviewFingerprint: string; recommendedDecision: "add" | "skip"; engagementReadyIds?: string[] }
 export interface ImportPreview { rows: ImportPreviewRow[]; counts: { total: number; valid: number; invalid: number; matched: number } }
 export const importCommitRowSchema = importRawRowSchema.extend({ decision: z.enum(["add", "update", "skip"]), reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/), createSeparate: z.boolean().optional(), targetId: z.string().uuid().optional(), expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }).strict().superRefine((row, ctx) => {
   if (row.decision === "update" && (!row.targetId || !row.expectedUpdatedAt)) ctx.addIssue({ code: "custom", message: "Choose an update target and its reviewed version", path: ["targetId"] });
